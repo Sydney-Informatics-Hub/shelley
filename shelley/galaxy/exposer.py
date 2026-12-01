@@ -111,11 +111,18 @@ class ShpcExposer:
             registry = normalize_aliases((upstream or {}).get("aliases") or [])
             if curate is None:  # registry miss: discovery only
                 aliases = self.discover(sif, keep=tool)
-            else:  # -i: every discovered command, registry aliases ticked
-                rows = preselect_aliases(
-                    self.discover(sif, keep=tool), registry if in_upstream else []
-                )
-                aliases = curate(rows, "registry" if in_upstream and registry else None)
+            else:  # -i: every discovered command, earlier choices ticked
+                # The user's saved aliases win over the registry's, so an alias they
+                # unticked last time stays unticked.
+                saved = normalize_aliases((local or {}).get("aliases") or [])
+                if saved:
+                    chosen, source = saved, "saved"
+                elif in_upstream and registry:
+                    chosen, source = registry, "registry"
+                else:
+                    chosen, source = [], None
+                rows = preselect_aliases(self.discover(sif, keep=tool), chosen)
+                aliases = curate(rows, source)
             entry = merged_with_upstream(local or upstream or {"docker": uri}, upstream)
             entry["tags"][tag.raw] = LOCAL_TAG_VALUE
             entry["aliases"] = aliases

@@ -109,8 +109,15 @@ DISCOVERED = [
                 {"name": "tabix", "command": "/usr/local/bin/tabix", "ticked": True},
             ],
         ),
+        (  # saved alias renamed last build: keeps the saved name
+            [{"name": "bcf", "command": "bcftools"}],
+            [
+                {"name": "bcf", "command": "bcftools", "ticked": True},
+                {"name": "kinit", "command": "kinit", "ticked": False},
+            ],
+        ),
     ],
-    ids=["none", "basename", "exact", "orphan"],
+    ids=["none", "basename", "exact", "orphan", "saved-rename"],
 )
 def test_preselect_aliases(chosen, expect):
     got = sh_alias_editor.preselect_aliases(DISCOVERED, chosen)
@@ -226,18 +233,21 @@ async def test_confirm_returns_ticked_rows(input_aliases):
 
 
 @pytest.mark.asyncio
-async def test_preselected_rows_start_ticked():
+@pytest.mark.parametrize(
+    ("source", "hint"),
+    [("registry", "shpc-registry"), ("saved", "your last build")],
+)
+async def test_preselected_rows_start_ticked(source, hint):
     rows = sh_alias_editor.preselect_aliases(
         DISCOVERED, {"bcf": "/usr/local/bin/bcftools"}
     )
-    app = AliasEditorApp(rows, preselected_from="registry")
+    app = AliasEditorApp(rows, preselected_from=source)
 
     async with app.run_test() as pilot:
         assert cells(app, 0) == (TICK_ON, "bcf")
         assert cells(app, 1) == (TICK_OFF, "kinit")
         assert not app.query_one("#confirm", Button).disabled
-        hint = str(app.query_one("#preselect_hint").render())
-        assert "shpc-registry" in hint
+        assert hint in str(app.query_one("#preselect_hint").render())
         await pilot.click("#confirm")
 
     got = app.return_value

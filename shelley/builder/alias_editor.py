@@ -174,6 +174,8 @@ class AliasEditorApp(App):
     PRESELECT_HINT = {
         "registry": "The aliases from the shpc-registry are ticked. "
         "Untick any you won't run yourself.",
+        "saved": "The aliases from your last build are ticked. "
+        "Untick any you won't run yourself.",
     }
     CSS_PATH = "alias_editor.tcss"
     ENABLE_COMMAND_PALETTE = False
