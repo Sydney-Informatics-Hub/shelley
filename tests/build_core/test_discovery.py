@@ -232,7 +232,9 @@ def test_clean_keeps_a_curated_tag_that_is_still_upstream(tmp_path):
     sif = tmp_path / f"samtools:{up.raw}"
     sif.touch()
     curated = [{"name": "st", "command": "samtools"}]
-    exposer.apply(exposer.plan("samtools", up, sif, curate=lambda aliases: curated))
+    exposer.apply(
+        exposer.plan("samtools", up, sif, curate=lambda rows, source: curated)
+    )
     build(exposer, Tag("1.19--h1"), tmp_path)  # keeps the tool installed
     uri = "quay.io/biocontainers/samtools"
     assert LocalRegistry().markers(uri)[up.raw].in_upstream is True
