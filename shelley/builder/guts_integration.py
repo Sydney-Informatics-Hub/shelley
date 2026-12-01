@@ -125,17 +125,25 @@ def extract_aliases(cvmfs_path: str, keep: str | None = None) -> list[dict]:
 
 
 def edit_aliases_interactive(
-    aliases: list[dict], *, tool: str = "", version: str = ""
+    aliases: list[dict],
+    preselected_from: str | None = None,
+    *,
+    tool: str = "",
+    version: str = "",
 ) -> list[dict]:
     """Let the user tick and rename module aliases in the alias picker.
 
-    ``tool`` and ``version`` only label the picker's title bar. Returns the ticked
+    ``aliases`` may be ``preselect_aliases`` rows; ``preselected_from`` names where the
+    ticked ones came from, for the picker's hint. ``tool`` and ``version`` only label
+    the picker's title bar. Returns the ticked
     aliases as a canonical ``[{"name", "command"}]`` list.
 
     Raises:
         ValueError: If the user cancels (Discard and exit, or Ctrl+C).
     """
-    app = AliasEditorApp(aliases, tool=tool, version=version)
+    app = AliasEditorApp(
+        aliases, tool=tool, version=version, preselected_from=preselected_from
+    )
     edited = app.run(inline=True)
     if edited is None:
         raise ValueError("Alias editing was cancelled.")

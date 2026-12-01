@@ -280,9 +280,9 @@ def test_interactive_build_passes_tool_and_tag_to_the_picker(
 ):
     seen = {}
 
-    def picker(aliases, **kwargs):
+    def picker(rows, preselected_from, **kwargs):
         seen.update(kwargs)
-        return aliases
+        return [{"name": r["name"], "command": r["command"]} for r in rows]
 
     monkeypatch.setattr(build, "edit_aliases_interactive", picker)
     assert build.run(["samtools/1.10", "-i"]) == 0
@@ -292,7 +292,7 @@ def test_interactive_build_passes_tool_and_tag_to_the_picker(
 def test_cancelled_picker_is_a_note_not_an_error(
     catalogue, fake_build_env, monkeypatch, capsys
 ):
-    def cancel(aliases, **kwargs):
+    def cancel(rows, preselected_from, **kwargs):
         raise ValueError("Alias editing was cancelled.")
 
     monkeypatch.setattr(build, "edit_aliases_interactive", cancel)

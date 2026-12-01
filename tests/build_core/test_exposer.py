@@ -134,7 +134,7 @@ def test_tag_absent_upstream_gets_a_local_entry_with_discovered_aliases(
 
 def test_curated_upstream_tag_is_marked_in_upstream(sif):
     curated = [{"name": "st", "command": "samtools"}]
-    plan = make().plan("samtools", UP, sif, curate=lambda aliases: curated)
+    plan = make().plan("samtools", UP, sif, curate=lambda rows, source: curated)
     assert plan.local_entry["aliases"] == curated
     assert plan.marker.in_upstream is True
 
@@ -186,7 +186,7 @@ def test_cancelled_curation_keeps_the_installed_module(sif):
     link = build(exp, UP, sif)
     before = snapshot(*roots())
 
-    def cancel(aliases):
+    def cancel(rows, source):
         raise ValueError("Alias selection cancelled.")
 
     with pytest.raises(ValueError):
@@ -270,7 +270,7 @@ def test_legacy_entry_is_removed_by_the_next_build(sif):
 def test_curated_entry_in_use_gets_newer_upstream_tags(sif):
     exp = make()
     curated = [{"name": "st", "command": "samtools"}]
-    build(exp, Tag("1.10--h2e538c0_3"), sif, curate=lambda a: curated)
+    build(exp, Tag("1.10--h2e538c0_3"), sif, curate=lambda rows, source: curated)
     exp.registry.entries[URI] = {
         **UPSTREAM_SAMTOOLS,
         "tags": {**UPSTREAM_SAMTOOLS["tags"], "1.22--h1": "sha256:ccc"},

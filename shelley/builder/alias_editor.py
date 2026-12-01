@@ -12,6 +12,7 @@ from textual.widgets import Button, DataTable, Footer, Header, Input, Static
 
 from shelley.utils.style import (
     BIOCOMMONS_COLORS,
+    STATUS,
     TICK_OFF,
     TICK_ON,
     make_textual_theme,
@@ -39,6 +40,37 @@ def normalize_aliases(aliases) -> list[dict]:
         else:  # a {name: command} mapping, possibly with several entries
             result.extend({"name": n, "command": c} for n, c in a.items())
     return result
+
+
+def preselect_aliases(discovered: list[dict], chosen: list[dict]) -> list[dict]:
+    """Picker rows ``[{"name", "command", "ticked"}]``: ``discovered`` with ``chosen`` ticked.
+
+    ``chosen`` is the aliases to preselect (the registry's, or the user's saved ones). A
+    chosen alias matches a discovered row with the same command, or whose bare command
+    is the chosen command's basename; that row is ticked and takes the chosen name and
+    full command. Chosen aliases matching no row are appended, ticked, so none is lost.
+    """
+    chosen = normalize_aliases(chosen)
+    rows = []
+    used = set()  # indexes into chosen already matched
+    for alias in normalize_aliases(discovered):
+        command = alias["command"]
+        match = next(
+            (
+                i
+                for i, c in enumerate(chosen)
+                if i not in used
+                and command in (c["command"], c["command"].rsplit("/", 1)[-1])
+            ),
+            None,
+        )
+        if match is None:
+            rows.append({**alias, "ticked": False})
+        else:
+            used.add(match)
+            rows.append({**chosen[match], "ticked": True})
+    rows += [{**c, "ticked": True} for i, c in enumerate(chosen) if i not in used]
+    return rows
 
 
 def alias_summary(
@@ -139,25 +171,43 @@ class AliasEditorApp(App):
     RENAME_ERROR = "Alias names can't contain spaces or /."
     CONFIRM_HINT = "Select at least one alias to proceed."
     TICK_COUNT = "{ticked} of {total} ticked"
+    PRESELECT_HINT = {
+        "registry": "The aliases from the shpc-registry are ticked. "
+        "Untick any you won't run yourself.",
+    }
     CSS_PATH = "alias_editor.tcss"
     ENABLE_COMMAND_PALETTE = False
 
-    def __init__(self, aliases, tool: str = "", version: str = ""):
+    def __init__(
+        self,
+        aliases,
+        tool: str = "",
+        version: str = "",
+        preselected_from: str | None = None,
+    ):
         super().__init__(ansi_color=False)  # use the theme colours in all terminals
         if tool:
             self.sub_title = f"{tool} {version}".rstrip()
         self.register_theme(make_textual_theme())
         self.theme = "biocommons"
         self.aliases = normalize_aliases(aliases)
+        self.preselected_from = preselected_from
+        # rows from preselect_aliases carry "ticked"; any other form starts unticked
+        ticked = [
+            bool(a.get("ticked")) if isinstance(a, dict) else False
+            for a in (aliases if isinstance(aliases, list) else [])
+        ]
+        if len(ticked) != len(self.aliases):
+            ticked = [False] * len(self.aliases)
         # DataTable rows; the first cell is the tick ("Include") column. Ticks are
         # Text, not str: DataTable parses str cells as markup and "[x]" would vanish.
         self.rows = [
             (
-                Text(TICK_OFF, justify="center"),
+                Text(TICK_ON if on else TICK_OFF, justify="center"),
                 Text(a["name"], style=BIOCOMMONS_COLORS["command"]),  # sage
                 Text(a["command"], style=BIOCOMMONS_COLORS["path"]),
             )  # teal
-            for a in self.aliases
+            for a, on in zip(self.aliases, ticked, strict=True)
         ]
         self.original = {}  # row key -> name before any rename, for the summary
         self.renamed = {}  # set on Confirm: chosen name -> name before the rename
@@ -166,6 +216,13 @@ class AliasEditorApp(App):
     def compose(self) -> ComposeResult:
         yield Header()
         yield Static(self.INSTR1)
+        if self.preselected_from in self.PRESELECT_HINT:
+            symbol = STATUS["info"][0]
+            yield Static(
+                f"{symbol} {self.PRESELECT_HINT[self.preselected_from]}",
+                id="preselect_hint",
+                markup=False,
+            )
         yield AliasTable()
         with Vertical(id="rename_bar") as bar:  # the edit bar, shown while renaming
             bar.border_title = "Rename alias"  # shown in the panel border

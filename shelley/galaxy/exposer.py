@@ -18,7 +18,7 @@ import shutil
 from collections.abc import Callable
 from pathlib import Path
 
-from ..builder.alias_editor import normalize_aliases
+from ..builder.alias_editor import normalize_aliases, preselect_aliases
 from ..results import BuildPlan, CleanResult
 from ..tags import Tag
 from ..tools.lmod import Lmod
@@ -37,7 +37,8 @@ from .registry import (
 
 URI_PREFIX = "quay.io/biocontainers"
 
-Curate = Callable[[list[dict]], list[dict]]
+# Called with the picker rows and where the ticked ones came from (or None).
+Curate = Callable[[list[dict], str | None], list[dict]]
 
 
 class ShpcExposer:
@@ -107,12 +108,14 @@ class ShpcExposer:
         marker: Marker | None = None
         if not in_upstream or curate is not None:
             # A local entry for this tag: absent upstream, or aliases curated with -i.
-            if in_upstream:
-                aliases = normalize_aliases((upstream or {}).get("aliases") or [])
-            else:
+            registry = normalize_aliases((upstream or {}).get("aliases") or [])
+            if curate is None:  # registry miss: discovery only
                 aliases = self.discover(sif, keep=tool)
-            if curate is not None:
-                aliases = curate(aliases)
+            else:  # -i: every discovered command, registry aliases ticked
+                rows = preselect_aliases(
+                    self.discover(sif, keep=tool), registry if in_upstream else []
+                )
+                aliases = curate(rows, "registry" if in_upstream and registry else None)
             entry = merged_with_upstream(local or upstream or {"docker": uri}, upstream)
             entry["tags"][tag.raw] = LOCAL_TAG_VALUE
             entry["aliases"] = aliases

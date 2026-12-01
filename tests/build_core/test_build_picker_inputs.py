@@ -38,9 +38,9 @@ def make_exposer():
 
 
 def recording_curate(seen):
-    def curate(aliases):
-        seen.append(aliases)
-        return aliases
+    def curate(rows, source):
+        seen.append((rows, source))
+        return rows
 
     return curate
 
@@ -49,18 +49,33 @@ def recording_curate(seen):
     ("tag", "expect"),
     [
         (
-            "1.23.1--hb2cee57_0",  # registry hit
-            [
-                {"name": "bcftools", "command": "/usr/local/bin/bcftools"},
-                {"name": "tabix", "command": "/usr/local/bin/tabix"},
-            ],
+            "1.23.1--hb2cee57_0",  # registry hit → guts, registry aliases ticked
+            (
+                [
+                    {
+                        "name": "bcftools",
+                        "command": "/usr/local/bin/bcftools",
+                        "ticked": True,
+                    },
+                    {"name": "kinit", "command": "kinit", "ticked": False},
+                    {
+                        "name": "tabix",
+                        "command": "/usr/local/bin/tabix",
+                        "ticked": True,
+                    },
+                ],
+                "registry",
+            ),
         ),
         (
-            "1.6--1",  # registry miss → guts
-            [
-                {"name": "bcftools", "command": "bcftools"},
-                {"name": "kinit", "command": "kinit"},
-            ],
+            "1.6--1",  # registry miss → guts, nothing ticked
+            (
+                [
+                    {"name": "bcftools", "command": "bcftools", "ticked": False},
+                    {"name": "kinit", "command": "kinit", "ticked": False},
+                ],
+                None,
+            ),
         ),
     ],
 )
@@ -72,6 +87,8 @@ def test_plan_curate_receives_aliases(sif, tag, expect):
 
 def test_plan_uses_curated_aliases_on_registry_miss(sif):
     expect = [{"name": "bcf", "command": "bcftools"}]
-    plan = make_exposer().plan("bcftools", Tag("1.6--1"), sif, curate=lambda a: expect)
+    plan = make_exposer().plan(
+        "bcftools", Tag("1.6--1"), sif, curate=lambda rows, source: expect
+    )
     got = plan.aliases
     assert got == expect

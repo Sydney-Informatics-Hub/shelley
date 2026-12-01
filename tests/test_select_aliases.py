@@ -6,6 +6,7 @@ from rich.text import Text
 from textual.coordinate import Coordinate
 from textual.widgets import Button, DataTable, Input
 
+from shelley.builder import alias_editor as sh_alias_editor
 from shelley.builder.alias_editor import (
     AliasEditorApp,
     DiscardDialog,
@@ -64,6 +65,56 @@ def test_normalize_aliases_dict_form(input_aliases, index, expected):
 def test_normalize_aliases_empty(empty):
     result = normalize_aliases(empty)
     assert result == []
+
+
+# ---------------------------------------------------------------------------
+# preselect_aliases
+# ---------------------------------------------------------------------------
+
+DISCOVERED = [
+    {"name": "bcftools", "command": "bcftools"},
+    {"name": "kinit", "command": "kinit"},
+]
+
+
+@pytest.mark.parametrize(
+    ("chosen", "expect"),
+    [
+        (  # nothing chosen: every discovered row unticked
+            [],
+            [
+                {"name": "bcftools", "command": "bcftools", "ticked": False},
+                {"name": "kinit", "command": "kinit", "ticked": False},
+            ],
+        ),
+        (  # basename match: ticked, chosen name and full path
+            {"bcf": "/usr/local/bin/bcftools"},
+            [
+                {"name": "bcf", "command": "/usr/local/bin/bcftools", "ticked": True},
+                {"name": "kinit", "command": "kinit", "ticked": False},
+            ],
+        ),
+        (  # exact command match
+            [{"name": "kinit", "command": "kinit"}],
+            [
+                {"name": "bcftools", "command": "bcftools", "ticked": False},
+                {"name": "kinit", "command": "kinit", "ticked": True},
+            ],
+        ),
+        (  # not discovered: appended, ticked
+            {"tabix": "/usr/local/bin/tabix"},
+            [
+                {"name": "bcftools", "command": "bcftools", "ticked": False},
+                {"name": "kinit", "command": "kinit", "ticked": False},
+                {"name": "tabix", "command": "/usr/local/bin/tabix", "ticked": True},
+            ],
+        ),
+    ],
+    ids=["none", "basename", "exact", "orphan"],
+)
+def test_preselect_aliases(chosen, expect):
+    got = sh_alias_editor.preselect_aliases(DISCOVERED, chosen)
+    assert got == expect
 
 
 # ---------------------------------------------------------------------------
@@ -172,6 +223,34 @@ async def test_confirm_returns_ticked_rows(input_aliases):
         {"name": "plassembler.py", "command": "/usr/local/bin/plassembler.py"},
         {"name": "capnpc-c++", "command": "/usr/local/bin/capnpc-c++"},
     ]
+
+
+@pytest.mark.asyncio
+async def test_preselected_rows_start_ticked():
+    rows = sh_alias_editor.preselect_aliases(
+        DISCOVERED, {"bcf": "/usr/local/bin/bcftools"}
+    )
+    app = AliasEditorApp(rows, preselected_from="registry")
+
+    async with app.run_test() as pilot:
+        assert cells(app, 0) == (TICK_ON, "bcf")
+        assert cells(app, 1) == (TICK_OFF, "kinit")
+        assert not app.query_one("#confirm", Button).disabled
+        hint = str(app.query_one("#preselect_hint").render())
+        assert "shpc-registry" in hint
+        await pilot.click("#confirm")
+
+    got = app.return_value
+    expect = [{"name": "bcf", "command": "/usr/local/bin/bcftools"}]
+    assert got == expect
+
+
+@pytest.mark.asyncio
+async def test_not_preselect_hint_without_source(input_aliases):
+    app = AliasEditorApp(input_aliases[1])
+
+    async with app.run_test():
+        assert not app.query("#preselect_hint")
 
 
 async def rename(pilot, row: int, new: str) -> None:
