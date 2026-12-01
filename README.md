@@ -71,7 +71,8 @@ shelley interactive
 | How-to | [docs/how-to/build-modules.md](docs/how-to/build-modules.md) | build and batch operations |
 | How-to | [docs/how-to/clean-modules.md](docs/how-to/clean-modules.md) | Uninstall a specific tool version |
 | How-to | [docs/how-to/maintain-corpus.md](docs/how-to/maintain-corpus.md) | Update data artifacts |
-| How-to | [docs/how-to/developer-setup.md](docs/how-to/developer-setup.md) | Dev environment and tests |
+| How-to | [docs/how-to/developer-setup.md](docs/how-to/developer-setup.md) | Contribute a change: dev environment, branches, tests, pull requests |
+| How-to | [docs/how-to/maintainers.md](docs/how-to/maintainers.md) | Review, dependency updates and releases (maintainers) |
 | Reference | [docs/reference/cli.md](docs/reference/cli.md) | All CLI commands |
 | Reference | [docs/reference/data-sources.md](docs/reference/data-sources.md) | Data artifacts and schemas |
 | Reference | [docs/reference/architecture/target-state.md](docs/reference/architecture/target-state.md) | Class, package, sequence and lifecycle diagrams of the current design |
