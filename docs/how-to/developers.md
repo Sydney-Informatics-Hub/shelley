@@ -149,9 +149,18 @@ Run `git status` at any time to check which branch you are on.
 Other changes may reach `dev` while you are working. To bring them into your
 branch:
 
+**SIH team members**
+
 ```bash
-git fetch origin && git merge origin/dev       # SIH team members
-git fetch upstream && git merge upstream/dev   # fork users
+git switch dev && git fetch
+git pull
+```
+
+**Fork users**
+
+```bash
+git fetch upstream
+git pull upstream/dev
 ```
 
 If git reports a *merge conflict* (you and someone else changed the same lines),
@@ -214,9 +223,10 @@ Write tests as you go, alongside the change they check, rather than leaving them
 until the end. Existing tests in the [`tests/`](../../tests/) folder are good
 examples to copy from.
 
-> **Coming soon:** we plan to add agent skills (instructions that AI coding
-> assistants such as Claude Code can follow) to help you write tests in the same
-> style as the existing ones and avoid duplicating tests that already exist.
+> **Using an AI coding assistant?** The
+> [`writing-tests`](../../.agents/skills/writing-tests/SKILL.md) skill describes
+> how unit tests are written and styled. Point your agents to this skill to
+> write the tests.
 
 ### Running the tests
 
