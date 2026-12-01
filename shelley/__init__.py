@@ -11,7 +11,7 @@ bioinformatics software from CVMFS repositories.
 # the main branch. To release: bump here, mirror it into CITATION.cff (`version`
 # and `date-released` — nothing derives those, so they must be hand-edited or they
 # go stale), update CHANGELOG.md, and tag vX.Y.Z.
-# See docs/how-to/developer-setup.md ("Preparing a release").
+# See docs/how-to/maintainers.md ("Preparing a release").
 __version__ = "0.5.0"
 
 from .client.cli import main as cli_main
