@@ -57,6 +57,20 @@ def planned_aliases(tool, tag):
     return {a["name"] for a in plan.aliases}
 
 
+@functools.cache
+def picker_rows(tool, tag):
+    """The rows ``build -i`` hands the alias picker, and where the ticks came from."""
+    sif = MOUNT / f"{tool}:{tag}"
+    seen = []
+
+    def curate(rows, source):
+        seen.append((rows, source))
+        return rows
+
+    sh_exposer.ShpcExposer().plan(tool, Tag(tag), sif, curate=curate)
+    return seen[0]
+
+
 def build(tool, tag):
     sif = MOUNT / f"{tool}:{tag}"
     exposer = sh_exposer.ShpcExposer()
@@ -147,6 +161,25 @@ def test_plan_registry_hit_aliases_bcftools(real_env, name):
 def test_plan_guts_aliases_vcftools(real_env, name):
     got = planned_aliases("vcftools", "0.1.12b--pl5262h2e03b76_2")
     assert name in got
+
+
+# Guts-sourced rows (registry miss) always have 0 ticked: nothing to preselect from.
+@pytest.mark.parametrize(
+    ("tool", "tag", "expect"),
+    [
+        ("bcftools", "1.23.1--hb2cee57_0", (53, 13, "registry")),
+        ("bwa-mem2", "2.2.1--he70b90d_8", (7, 6, "registry")),
+        ("star", "2.7.11a--h0033a41_0", (50, 1, "registry")),
+        ("vcftools", "0.1.16--pl5321h077b44d_12", (27, 11, "registry")),
+        ("vcftools", "0.1.12b--pl5321h2e03b76_3", (62, 0, None)),  # guts fallback
+        ("star-fusion", "1.0.0--pl5.22.0_0", (97, 0, None)),  # registry has ≥1.9.1
+    ],
+)
+def test_plan_picker_rows(real_env, tool, tag, expect):
+    """(rows, ticked, source) the picker gets from ``build -i``."""
+    rows, source = picker_rows(tool, tag)
+    got = (len(rows), sum(r["ticked"] for r in rows), source)
+    assert got == expect
 
 
 @pytest.mark.parametrize("name", ["blastn", "blastp"])
