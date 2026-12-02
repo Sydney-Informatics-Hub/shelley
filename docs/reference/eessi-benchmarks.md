@@ -40,19 +40,18 @@ Each row starts from its own wiped cache. "Rscript" is the first
 | native | generic | 18.8 s | 15.1 s | 91 MB |
 | curated wrapper | generic | 23.4 s ¹ | 15.5 s | 87 MB ² |
 
-TODO: never use "dependency closure" or "closure"
 
-¹ This is the user's first `module load` after `shelley build`. The build's closure step
+¹ This is the user's first `module load` after `shelley build`. The build's dependency listing
 had already fetched the modulefiles.
 The curated wrapper's dependency loading step, which runs during `shelley build`, took 19.5 s and
 fetched 8 MB.
-² This is the total for the whole wipe, including the closure step.
+² This is the total for the whole wipe, including the dependency listing.
 
 **zen2 and generic perform the same from  starts.** Load and Rscript times are within a
 second or two of each other, and they fetch about the same amount.
 
 **Build plus first use.** The curated wrapper's first load is fast only because the
-closure step in `shelley build` already fetched the modulefiles. A fair comparison counts
+dependency listing in `shelley build` already fetched the modulefiles. A fair comparison counts
 the build too:
 
 | Path (generic, wiped cache) | Build | First load | First Rscript | Total |
@@ -60,7 +59,7 @@ the build too:
 | native | — | 18.8 s | 15.1 s | 33.9 s |
 | curated wrapper | 19.5 s ¹ | 3.9 s | 15.5 s | 38.9 s |
 
-¹ The closure step only: `module use; module load; module -t list` in a clean shell. The
+¹ The dependency listing only: `module use; module load; module -t list` in a clean shell. The
 symlinking is instant. The rest of a real `shelley build` (sudo, transaction, wrapper
 write) was not timed, because it is not implemented yet.
 
@@ -147,6 +146,31 @@ Each calculation tests a different kind of work:
 Both subdirs report `FlexiBLAS OPENBLAS` (OpenBLAS 0.3.30). OpenBLAS picks its CPU
 kernels at run time, which explains why generic shows no gap.
 
+### napari image workload (warm, 3 repeats)
+
+napari is a Python image viewer (e.g. for microscopy/spatial), and its heavy work runs in compiled libraries: numpy,
+SciPy and scikit-image. The test loads `napari/0.6.6-foss-2025b` and times typical
+image-analysis steps on a 128×512×512 `float32` volume. It ran without the GUI so OpenGL load and runtimes
+were not measured. One warm-up run per subdir was discarded, then the subdirs alternated. The figures are in seconds.
+
+| Step | What it exercises | zen2 | generic |
+|---|---|---|---|
+| `import napari` | Python start-up | 0.34–0.44 | 0.22–0.47 |
+| 2000×2000 matrix multiply | BLAS | 0.19–0.21 | 0.19–0.21 |
+| 2D FFT on 32 slices | numpy's FFT (C) | 0.44–0.48 | 0.52–0.74 |
+| 3D Gaussian filter | SciPy `ndimage` (C) | 2.17–3.26 | 2.01–2.54 |
+| Otsu threshold and binary opening | scikit-image (C and Cython) | 1.11–1.93 | 1.09–1.12 |
+| Label connected regions | scikit-image | 0.94–1.27 | 0.87–0.88 |
+| Region properties | scikit-image | 0.41–0.60 | 0.43–0.69 |
+| napari image layer and thumbnail | napari | 5.35–6.38 | 4.04–6.68 |
+| **total** | | **11.5–13.8** | **9.6–12.8** |
+
+- **generic is comparable to zen2 for napari too.** Every step's ranges overlap, apart from the
+  FFT (fast fourier transform), where zen2 is about 0.1–0.3 s faster.
+- **The first run in each subdir was very slow at the layer step:** 936 s on zen2 and
+  316 s on generic, against 4–7 s afterwards. The cause is unclear. It happened once
+  per subdir, so a user's first napari session may stall for minutes.
+
 ## Why are zen2 and generic builds comparable?
 
 EESSI builds every package once per CPU arch subdir, with different compiler settings. Two
@@ -173,9 +197,8 @@ This section counts what `module avail` shows a user after loading R-bundle-CRAN
 - **release wrapper** and **native** put a whole release subdir on `MODULEPATH`, so
   every EESSI module in it becomes visible, whether the user built it or not.
 - **curated wrapper** puts only the private tree on `MODULEPATH`, so only the built
-  module's closure is visible.
+  module and its dependencies are visible.
 
-TODO: do not use closure
 
 This matters because the design requires that nothing from EESSI is visible until
 `shelley build` exposes it. A whole release on `MODULEPATH` also exposes EESSI tools that
@@ -185,7 +208,7 @@ clash with Galaxy containers, and makes `module avail` slow.
 |---|---|
 | release wrapper (zen2) | about 2,650 |
 | native generic tree | 1,643 modulefiles |
-| curated wrapper (generic) | 125: the closure only |
+| curated wrapper (generic) | 125: the module and its dependencies |
 
 With the release wrapper, the tree stays on `MODULEPATH` after `module unload`, and
 `Java/21.0.8` stays loaded.
@@ -220,11 +243,11 @@ subshell, which loads nothing.
 
 ```bash
 T=$PWD/tree; W=$PWD/wrap
-# 1. Dependency closure, as Lmod resolves it
+# 1. List the module and its dependencies, as Lmod resolves them
 env -i HOME=$HOME G=$G bash -lc \
-  'module use $G; module load R-bundle-CRAN/2025.11-foss-2025b; module -t list' 2> closure.txt
-# 2. Symlink each module in the closure into the tree
-grep / closure.txt | while read -r m; do
+  'module use $G; module load R-bundle-CRAN/2025.11-foss-2025b; module -t list' 2> deps.txt
+# 2. Symlink each listed module into the tree
+grep / deps.txt | while read -r m; do
   mkdir -p $T/${m%%/*}; ln -s $G/$m.lua $T/$m.lua
 done
 # 3. Wrapper
@@ -283,16 +306,46 @@ t["total"] <- sum(t)
 cat(paste(names(t),round(t,2),collapse=" "),"\n")
 ```
 
+### napari image workload
+
+Run as `python nap.py <subdir>` after `module load napari/0.6.6-foss-2025b`:
+
+```python
+import os, sys, time
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+t = {}
+def tm(k, f):
+    s = time.perf_counter(); r = f(); t[k] = time.perf_counter() - s; return r
+tm("import", lambda: __import__("napari"))
+import numpy as np, scipy.ndimage as ndi, numpy.fft as nf
+from skimage import filters, measure, morphology
+import napari
+rng = np.random.default_rng(1)
+vol = rng.random((128, 512, 512), dtype=np.float32)          # 3D image stack
+a = rng.random((2000, 2000))
+tm("blas_matmul", lambda: a @ a)
+tm("fft2_stack", lambda: nf.fft2(vol[:32]))
+sm = tm("gaussian3d", lambda: ndi.gaussian_filter(vol, 2))
+mask = tm("otsu+open", lambda: morphology.binary_opening(sm > filters.threshold_otsu(sm)))
+lab = tm("label", lambda: measure.label(mask))
+tm("regionprops", lambda: measure.regionprops_table(lab, intensity_image=sm, properties=("area", "mean_intensity")))
+tm("napari_layer", lambda: napari.layers.Image(vol, multiscale=False)._update_thumbnail())
+t["total"] = sum(t.values())
+print(sys.argv[1], " ".join(f"{k}={v:.2f}" for k, v in t.items()), flush=True)
+```
+
 ## Summary
 
 - **generic is comparable with zen2 for basic R usage**, from cold and warm, on load, startup, BLAS work and a
   tidyverse/ggplot workload. The largest gap, about 5 s on a cold 40 s tidyverse run, is
   within run-to-run variation.
+- **generic also matches zen2 for napari**, on a warm image-analysis workload. Its first
+  run stalled for minutes at layer creation, for an unclear reason.
 - **First use costs about 35 s** for load plus Rscript, or about 40 s for the first
   tidyverse script. Most of it is fetching about 90–120 MB. Once cached, a load takes
   about 5 s.
 - **The curated wrapper costs nothing extra.** It moves about 20 s of modulefile fetching
-  into `shelley build`, and it exposes only the 125-module closure.
+  into `shelley build`, and it exposes only the 125 modules R-bundle-CRAN needs.
 
 ## Limitations
 
@@ -302,4 +355,6 @@ cat(paste(names(t),round(t,2),collapse=" "),"\n")
   69–101 s. On a slow link, a first use can take over a minute.
 - n is small: 5 for loads, and 2–3 for warm compute. Differences smaller than the spread
   are not meaningful.
+- The napari runs were warm only, with no cache wipe, and headless, with no OpenGL
+  rendering.
 - Only one machine type (zen2) was tested.

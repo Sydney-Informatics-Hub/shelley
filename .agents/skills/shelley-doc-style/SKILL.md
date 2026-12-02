@@ -9,6 +9,14 @@ Distilled from the maintainer's own edits: the "DOC: deslop" commits (543ad75, 9
 and their rewrite of `docs/explanation/eessi-design.md`. When this file and a sibling doc
 disagree, follow the sibling and update this file.
 
+## Before writing
+
+1. Read the maintainer's latest edits to the docs before each doc-writing pass: their
+   own changes since the last draft, inline `TODO:` notes, and recent `DOC:` commits.
+2. If those edits show a preference that this file doesn't capture, update this file
+   first and say what changed.
+3. Then write, following the rules below.
+
 ## Audience and framing
 
 - Write for shelley maintainers and BioShell admins. Name the platform concretely: "on
@@ -51,6 +59,10 @@ disagree, follow the sibling and update this file.
   vague words like "the wrong FS", "some", "various" and "robust".
 - Use short bullets. Write one fact per bullet, and keep each bullet's grammar parallel
   with its siblings and its punctuation consistent.
+- Avoid jargon and coined terms, such as "closure", "dependency closure" or "closure
+  drift". Say what is meant in plain words: "the module and its dependencies", or "a
+  built module can break if EESSI changes it later". If a term would need a definition,
+  replace it rather than defining it.
 - When something is unknown, say so in one line ("Unclear whether X or Y."). Don't
   speculate.
 - Wrap lines at about 90 characters, matching the existing files.

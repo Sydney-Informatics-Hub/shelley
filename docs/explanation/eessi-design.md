@@ -180,10 +180,10 @@ the wrong toolchain. That breaks the bundle with no warning.
   `load("R/4.6.1-gfbf-2026.1")` works with `module load R`. But `module avail` then lists
   about 2,650 EESSI modules, and the path stays until `module purge`.
 - **A curated tree exposes only the build.** With `R/4.5.2-gfbf-2025b` (2025.06,
-  generic) loaded natively, `module -t list` gives its dependency closure: 56 modules.
+  generic) loaded natively, `module -t list` lists the module and its dependencies: 56 modules.
   Symlinking those 56 modulefiles into a private directory, and pointing the wrapper at
   that directory, works. Bare `module load R` loads EESSI R 4.5.2, and `module avail`
-  shows only those 56 modules. For R-bundle-CRAN 2025.11 the closure is 125 modules, and
+  shows only those 56 modules. For R-bundle-CRAN 2025.11 the module and its dependencies come to 125 modules, and
   the curated wrapper loaded it fastest of all the modes tested.
 - **The wrapper hands over to the EESSI module.** Lmod allows one module per name, so the
   EESSI `R` replaces the wrapper `R` on load. `module list` shows `R/4.5.2-gfbf-2025b`.
@@ -320,8 +320,8 @@ shelley still picks the release itself.
 1. **The curated tree:** `/apps/eessi/2025.06/modules/`, which is not on the default
    `MODULEPATH`. shelley loads the module natively in a subprocess (`module use
    <generic>/modules/all; module load <module>; module -t list`). That gives the
-   dependency closure as Lmod resolves it, so shelley doesn't parse dependencies itself.
-   It then symlinks each modulefile in the closure into the tree. Modules shared between
+   module and its dependencies as Lmod resolves them, so shelley doesn't parse dependencies itself.
+   It then symlinks each listed modulefile into the tree. Modules shared between
    builds, such as `GCCcore`, are linked once.
 2. **The shelley wrapper:** `/apps/Modules/modulefiles/<Name>/<short-version>.lua`, in the
    directory container modules already use.
@@ -347,7 +347,7 @@ shelley still picks the release itself.
 - **What a build skips:** there is no shpc, no container and no registry entry. A build
   still uses `sudo` and the existing `BuildTransaction`, because `/apps` is shared.
 - **`clean`:** removes the wrapper, then removes each symlink in the curated tree that no
-  remaining wrapper's closure needs, then prunes empty directories. The rules for an
+  remaining built module still needs, then prunes empty directories. The rules for an
   exact version and for confirming before `sudo` are unchanged.
 
 ## Options considered
@@ -368,8 +368,8 @@ modulefile.**
   after one load it exposes about 2,650 modules until `module purge` (finding 6).
 - **Rejected: symlinking only the EESSI modulefile into `/apps/Modules/modulefiles`.**
   Its `depends_on` entries resolve only if the whole release tree is on `MODULEPATH`.
-- The curated tree exposes only what was built and what it depends on, and Lmod computes
-  that closure. The cost is a symlink set to manage on build and clean.
+- The curated tree exposes only what was built and what it depends on, and Lmod works
+  out that list. The cost is a symlink set to manage on build and clean.
 
 **generic (chosen) vs the detected subdir.** The detected subdir (zen2 here) gave no
 measurable speed-up for R (finding 1). A tree built on a newer CPU would also crash on an
@@ -389,7 +389,7 @@ older Nectar flavour.
   fails until the tool is rebuilt. It is unverified whether EESSI ever edits published
   modules.
 - **Cold CVMFS:** a user's first use of R-bundle-CRAN takes about 35 s, or over a minute
-  on a slow link. Computing the closure during `shelley build` adds about 20 s cold
+  on a slow link. Listing the dependencies during `shelley build` adds about 20 s cold
   ([benchmarks](../reference/eessi-benchmarks.md)).
 - **Environment leakage:** `PYTHONPATH` and `R_LIBS_SITE` from EESSI modules can disturb
   conda or container Python while the modules are loaded. `module purge` is the fix, and
