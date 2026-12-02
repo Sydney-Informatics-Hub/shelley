@@ -1,0 +1,17 @@
+# release: 2025.06
+R
+R-bundle-CRAN
+R-bundle-Bioconductor
+RStudio-Server
+Python
+Python-bundle-PyPI
+Jupyter-bundle
+Jupyter-*
+JupyterLab
+JupyterNotebook
+Nextflow
+snakemake
+napari
+uv
+code-server   # low priority
+Julia         # low priority
