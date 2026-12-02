@@ -35,9 +35,10 @@ iteration defaults to R 4.5.2 from 2025.06.
 - **Releases:** `versions/` has `2023.06`, `2025.06` and `2026.06`.
 - **Module path:** `versions/<release>/software/linux/x86_64/<vendor>/<uarch>/modules/all`,
   with a `generic/` fallback and an `accel/` tree for GPUs.
-- **Selecting CPU arch** EESSI picks the CPU arch subdir from CPU flags using
+- **Selecting CPU arch:** EESSI picks the CPU arch subdir from CPU flags using
   `versions/<release>/init/eessi_archdetect.sh cpupath`. On Nectar BioShell (AMD
-  EPYC-Rome, AVX2, no AVX-512) it returns `x86_64/amd/zen2`. To discover for Nirin.
+  EPYC-Rome, AVX2, no AVX-512) it returns `x86_64/amd/zen2`. Unchecked on Nirin, but shelley
+  always uses `generic`, so the choice doesn't depend on the cloud.
 - **generic performs the same as zen2 for R.** The benchmarks timed module load,
   `Rscript` startup, BLAS and data.table work, and a tidyverse → ggplot workload (about
   19–29 s warm on both). The numbers are in
@@ -74,8 +75,8 @@ same gaps, so the gaps depend on the release, not the subdir.
 - ask EESSI upstream, through the software-layer repository;
 - build it manually on each BioShell, as you would on a laptop.
 
-Six allowlisted tools in 2025.06 are missing from 2026.06: RStudio-Server, Nextflow,
-snakemake, uv, code-server and Julia. It is unclear whether EESSI will add them
+Seven allowlisted tools in 2025.06 are missing from 2026.06: RStudio-Server, Nextflow,
+snakemake, napari, uv, code-server and Julia. It is unclear whether EESSI will add them
 later.
 
 ### 3. Loading EESSI modules without the init script
@@ -180,11 +181,12 @@ the wrong toolchain. That breaks the bundle with no warning.
   `load("R/4.6.1-gfbf-2026.1")` works with `module load R`. But `module avail` then lists
   about 2,650 EESSI modules, and the path stays until `module purge`.
 - **A curated tree exposes only the build.** With `R/4.5.2-gfbf-2025b` (2025.06,
-  generic) loaded natively, `module -t list` lists the module and its dependencies: 56 modules.
-  Symlinking those 56 modulefiles into a private directory, and pointing the wrapper at
-  that directory, works. Bare `module load R` loads EESSI R 4.5.2, and `module avail`
-  shows only those 56 modules. For R-bundle-CRAN 2025.11 the module and its dependencies come to 125 modules, and
-  the curated wrapper loaded it fastest of all the modes tested.
+  generic) loaded natively, `module -t list` lists the module and its dependencies: 56
+  modules. Symlinking those 56 modulefiles into a private directory, and pointing the
+  wrapper at that directory, works. Bare `module load R` loads EESSI R 4.5.2, and
+  `module avail` shows only those 56 modules. For R-bundle-CRAN 2025.11 the module and
+  its dependencies come to 125 modules, and the curated wrapper loaded it fastest of all
+  the modes tested.
 - **The wrapper hands over to the EESSI module.** Lmod allows one module per name, so the
   EESSI `R` replaces the wrapper `R` on load. `module list` shows `R/4.5.2-gfbf-2025b`.
 
@@ -216,7 +218,7 @@ versions are older than the pre-installed ones, including RStudio Server (2024.1
 - **New maintainer script and entry point:** `shelley/scripts/build_eessi_corpus.py`,
   run as `shelley-build-eessi`, next to `shelley-build-galaxy`.
 - **Monthly refresh:** `.github/workflows/refresh-data.yml` already mounts CVMFS with
-  `cvmfs-cotrib/gitnhub-action-cvmfs`. Add `software.eessi.io` to `cvmfs_repositories`.
+  `cvmfs-contrib/github-action-cvmfs`. Add `software.eessi.io` to `cvmfs_repositories`.
   The EESSI client config may also need to be supplied there; this is unverified. Until
   then, maintainers run the script by hand on a BioShell VM.
 - **What the script reads:** the allowlist and the modulefiles in the release's
@@ -253,6 +255,7 @@ JupyterLab
 JupyterNotebook
 Nextflow
 snakemake
+napari
 uv
 code-server   # low priority
 Julia         # low priority
@@ -275,7 +278,8 @@ is optional but cheap, and lets loaders reject old files.
 ```
 
 - `extensions` is filled for R, R-bundle-CRAN and R-bundle-Bioconductor, about 1,200
-  entries per bundle. Python-bundle-PyPI can use the same field once R is proven.
+  entries per bundle. Python-bundle-PyPI packages are added the same way once the R
+  version works.
 - `EessiCatalogue` inverts it in memory into a package → [(module, version)] map.
 
 ### `find` output
@@ -317,12 +321,14 @@ shelley still picks the release itself.
 
 `shelley build <Name>[/<version>]` writes two files under `/apps`:
 
-1. **The curated tree:** `/apps/eessi/2025.06/modules/`, which is not on the default
-   `MODULEPATH`. shelley loads the module natively in a subprocess (`module use
+1. **The curated tree:** one folder per built module, for example
+   `/apps/shelley/software.eessi.io/2025.06/R-bundle-CRAN-2025.11/`. It is system-wide, like every shelley
+   build, and not on the default `MODULEPATH`. shelley loads the module natively in a subprocess (`module use
    <generic>/modules/all; module load <module>; module -t list`). That gives the
-   module and its dependencies as Lmod resolves them, so shelley doesn't parse dependencies itself.
-   It then symlinks each listed modulefile into the tree. Modules shared between
-   builds, such as `GCCcore`, are linked once.
+   module and its dependencies as Lmod resolves them, so shelley doesn't parse
+   dependencies itself.
+   It then symlinks each listed modulefile into that folder. Modules shared between
+   builds, such as `GCCcore`, get a symlink in each folder that needs them.
 2. **The shelley wrapper:** `/apps/Modules/modulefiles/<Name>/<short-version>.lua`, in the
    directory container modules already use.
 
@@ -333,7 +339,7 @@ shelley still picks the release itself.
    ```lua
    -- Built by shelley from EESSI 2025.06 R/4.5.2-gfbf-2025b
    whatis("Description: R is a free software environment for statistical computing and graphics.")
-   append_path("MODULEPATH", "/apps/eessi/2025.06/modules")
+   append_path("MODULEPATH", "/apps/shelley/software.eessi.io/2025.06/R-4.5.2")
    load("R/4.5.2-gfbf-2025b")
    ```
 
@@ -342,12 +348,30 @@ shelley still picks the release itself.
   twice in 2025.06, the full EESSI version is used.
 - **Default version:** the newest version in the release.
 - **CPU arch subdir:** always `generic` (finding 1).
+- **Tree location:** one root per CVMFS repository under `/apps/shelley/`, named after
+  the repository, so every source follows the same pattern:
+
+  ```text
+  /apps/
+  ├── Modules/modulefiles/<tool>/<version>.lua   ← what users load, for every source
+  └── shelley/
+      ├── singularity.galaxyproject.org/
+      │   ├── shpc/{modules,wrappers,containers,views,settings.yml}
+      │   └── registry/<uri>/container.yaml
+      ├── software.eessi.io/
+      │   └── 2025.06/<Name>-<version>/   ← symlinked EESSI modulefiles
+      └── data.galaxyproject.org/          ← reserved; not exposed yet
+  ```
+
+  The trees are not on the default `MODULEPATH`. Putting them in
+  `/apps/Modules/modulefiles` would show all 125 dependencies, such as `GCCcore` and
+  `Python`, in `module avail`.
 - **Name clash:** the EESSI module replaces the wrapper on load (finding 6). This is
   accepted for this iteration.
 - **What a build skips:** there is no shpc, no container and no registry entry. A build
   still uses `sudo` and the existing `BuildTransaction`, because `/apps` is shared.
-- **`clean`:** removes the wrapper, then removes each symlink in the curated tree that no
-  remaining built module still needs, then prunes empty directories. The rules for an
+- **`clean`:** removes the wrapper and the module's tree folder, then prunes empty
+  directories. The rules for an
   exact version and for confirming before `sudo` are unchanged.
 
 ## Options considered
@@ -391,6 +415,15 @@ older Nectar flavour.
 - **Cold CVMFS:** a user's first use of R-bundle-CRAN takes about 35 s, or over a minute
   on a slow link. Listing the dependencies during `shelley build` adds about 20 s cold
   ([benchmarks](../reference/eessi-benchmarks.md)).
+- **The Galaxy paths move.** `/apps/shpc` becomes
+  `/apps/shelley/singularity.galaxyproject.org/shpc`, and `/apps/local` becomes
+  `.../registry`. The `SHELLEY_SHPC_BASE` and `SHELLEY_LOCAL_REGISTRY` overrides make
+  this a default change in code, but modules already built on a VM need a one-off
+  migration: move the folders and re-point the `/apps/Modules/modulefiles` symlinks.
+  `build-design.md` and `data-sources.md` need updating to match.
+- **Two built modules loaded together** put the same dependency, such as `GCCcore`, on
+  `MODULEPATH` twice, from two tree folders. Lmod should use the first copy. This is
+  untested.
 - **Environment leakage:** `PYTHONPATH` and `R_LIBS_SITE` from EESSI modules can disturb
   conda or container Python while the modules are loaded. `module purge` is the fix, and
   the build hint should mention it.
@@ -407,8 +440,6 @@ older Nectar flavour.
    one release.
 2. **Which release a tool comes from** once two releases are covered, for example R 4.6.1
    from 2026.06 next to RStudio-Server from 2025.06.
-
-## Open questions for the maintainer
-
-1. Is `/apps/eessi/<release>/modules` the right home for the curated tree?
-2. Should Python-bundle-PyPI packages join `find <pkg>` once R is proven?
+3. **Missing versions.** EESSI encourages contributions; see [adding
+   software](https://www.eessi.io/docs/adding_software/overview/). Fred has contacted
+   the dev team for an update on release cadences for R and R packages.

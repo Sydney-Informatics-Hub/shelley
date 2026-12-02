@@ -54,7 +54,8 @@ disagree, follow the sibling and update this file.
 
 - Use plain, direct, impersonal statements in UK spelling (artefact, behaviour,
   flavour). In a design proposal, say "Proposal:" or "shelley exposes…", not "I
-  suggest…".
+  suggest…". The exception is a status note in an open issue, which may name who is
+  following it up ("Fred has contacted the EESSI team").
 - Make statements specific and checkable: name the exact path, version or command. Cut
   vague words like "the wrong FS", "some", "various" and "robust".
 - Use short bullets. Write one fact per bullet, and keep each bullet's grammar parallel
