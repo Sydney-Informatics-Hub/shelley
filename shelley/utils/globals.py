@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 
 CVMFS_GALAXY_SINGULARITY_PATH = "/cvmfs/singularity.galaxyproject.org/all"
+CVMFS_EESSI_ROOT = "/cvmfs/software.eessi.io"
 LMOD_MODULES_PATH = "/apps/Modules/modulefiles"
 LOCAL_REGISTRY = "/apps/local"
 SHPC_BASE = "/apps/shpc"

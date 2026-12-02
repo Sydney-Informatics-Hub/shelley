@@ -1,4 +1,7 @@
-"""Allowlist and Lua modulefile parsing for the EESSI corpus script."""
+"""Allowlist, modulefile parsing, scanning and output for the EESSI corpus script."""
+
+import gzip
+import json
 
 import pytest
 
@@ -22,6 +25,13 @@ whatis("Homepage: https://github.com/astral-sh/uv")
 depends_on("GCCcore/14.3.0")
 """
 
+# Trimmed from JupyterLab/4.4.9-GCCcore-14.3.0.lua: the Description spans lines.
+JUPYTERLAB_MODULEFILE = """
+whatis([==[Description: JupyterLab is the next-generation user interface
+ for Project Jupyter]==])
+depends_on("Python/3.13.5-GCCcore-14.3.0")
+"""
+
 
 @pytest.mark.parametrize(
     ("text", "field", "expect"),
@@ -30,6 +40,11 @@ depends_on("GCCcore/14.3.0")
         (CRAN_MODULEFILE, "homepage", "https://www.r-project.org/"),
         (PLAIN_MODULEFILE, "description", "A fast Python package manager"),
         (PLAIN_MODULEFILE, "homepage", "https://github.com/astral-sh/uv"),
+        (
+            JUPYTERLAB_MODULEFILE,
+            "description",
+            "JupyterLab is the next-generation user interface for Project Jupyter",
+        ),  # multi-line whatis collapsed to one line
     ],
 )
 def test_parse_modulefile_whatis(text, field, expect):
@@ -98,3 +113,85 @@ def test_not_read_allowlist_without_release_line(tmp_path):
     path.write_text("R\nPython\n")
     with pytest.raises(ValueError, match="missing '# release: <version>' line"):
         sh_eessi_corpus.read_allowlist(path)
+
+
+# A fake generic modules/all: <Name>/<version>.lua, as on CVMFS.
+MODULES = {
+    "R-bundle-CRAN/2025.11-foss-2025b.lua": CRAN_MODULEFILE,
+    "uv/0.7.13-GCCcore-14.3.0.lua": PLAIN_MODULEFILE,
+    "JupyterLab/4.4.9-GCCcore-14.3.0.lua": JUPYTERLAB_MODULEFILE,
+    "BWA/0.7.18-GCCcore-13.3.0.lua": PLAIN_MODULEFILE,
+}
+
+
+@pytest.fixture
+def modules_dir(tmp_path):
+    for rel, text in MODULES.items():
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    return tmp_path
+
+
+@pytest.mark.parametrize(
+    ("patterns", "expect"),
+    [
+        (["uv"], ["uv/0.7.13-GCCcore-14.3.0"]),
+        (["Jupyter*"], ["JupyterLab/4.4.9-GCCcore-14.3.0"]),  # glob
+        (
+            ["R-bundle-CRAN", "uv"],
+            ["R-bundle-CRAN/2025.11-foss-2025b", "uv/0.7.13-GCCcore-14.3.0"],
+        ),
+    ],
+)
+def test_scan_entries_allowlisted(modules_dir, patterns, expect):
+    got = [e["module"] for e in sh_eessi_corpus.scan_entries(modules_dir, patterns)]
+    assert got == expect
+
+
+@pytest.mark.parametrize(
+    "patterns",
+    [
+        ["bwa"],  # names are case-sensitive
+        ["jupyter*"],
+        ["Seurat"],  # absent
+    ],
+)
+def test_not_scan_entries_outside_allowlist(modules_dir, patterns):
+    got = sh_eessi_corpus.scan_entries(modules_dir, patterns)
+    expect = []
+    assert got == expect
+
+
+def test_scan_entries_keeps_r_extensions(modules_dir):
+    (entry,) = sh_eessi_corpus.scan_entries(modules_dir, ["R-bundle-CRAN"])
+    got = entry["extensions"]
+    expect = {"abc.data": "1.1", "abind": "1.4-8", "data.table": "1.17.8"}
+    assert got == expect
+
+
+def test_not_scan_entries_keeps_extensions_outside_r(modules_dir):
+    (modules_dir / "Python-bundle-PyPI").mkdir()
+    (modules_dir / "Python-bundle-PyPI/2025.07-GCCcore-14.3.0.lua").write_text(
+        "whatis([==[Extensions: jupyter-core-5.8.1, six-1.17.0]==])\n"
+    )
+    (entry,) = sh_eessi_corpus.scan_entries(modules_dir, ["Python-bundle-PyPI"])
+    got = entry["extensions"]
+    expect = {}
+    assert got == expect
+
+
+def test_write_corpus(modules_dir, tmp_path):
+    entries = sh_eessi_corpus.scan_entries(modules_dir, ["R-bundle-CRAN", "uv"])
+    out = tmp_path / "eessi_corpus.json.gz"
+    sh_eessi_corpus.write_corpus(entries, modules_dir, "2025.06", out)
+    with gzip.open(out, "rt") as f:
+        doc = json.load(f)
+    got = {k: doc[k] for k in ("schema_version", "release", "subdir", "entry_count")}
+    expect = {
+        "schema_version": 1,
+        "release": "2025.06",
+        "subdir": "generic",
+        "entry_count": 2,
+    }
+    assert got == expect

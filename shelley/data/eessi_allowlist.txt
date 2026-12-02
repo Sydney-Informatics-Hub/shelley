@@ -5,10 +5,7 @@ R-bundle-Bioconductor
 RStudio-Server
 Python
 Python-bundle-PyPI
-Jupyter-bundle
-Jupyter-*
 JupyterLab
-JupyterNotebook
 Nextflow
 snakemake
 napari

@@ -49,6 +49,7 @@ dev = [
 shelley = "shelley.client.cli:main"
 shelley-build-rsec = "shelley.scripts.build_rsec_meta:main"
 shelley-build-galaxy = "shelley.scripts.build_galaxy_cache:main"
+shelley-build-eessi = "shelley.scripts.build_eessi_corpus:main"
 
 [project.urls]
 Homepage = "https://github.com/Sydney-Informatics-Hub/shelley"
