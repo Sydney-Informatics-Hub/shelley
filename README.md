@@ -41,8 +41,9 @@ To install or update shelley manually:
 # Find a specific tool
 shelley find fastqc
 
-# Search by function (in development)
+# Search by function (top 5 ranked results by default)
 shelley search "quality control"
+shelley search "variant calling" -n 10
 
 # List all available versions
 shelley find samtools -v
@@ -90,7 +91,7 @@ shelley/
 ├── client/          # CLI entry point (thin routing)
 ├── commands/        # One module per user-facing command
 ├── builder/         # CVMFS module building functionality
-├── script/          # Run-once to generate cached data
+├── scripts/         # Run-once to generate cached data
 ├── search/          # Tool metadata search sources
 └── utils/           # Shared utilities, cache, rendering, style
 ```
