@@ -1,0 +1,1182 @@
+#!/usr/bin/env python3
+"""Developer benchmark tool comparing Lexical, Semantic, and Hybrid RRF tool ranks.
+
+Reads ``shelley/data/search_index.db`` read-only without mutating production code
+or data artifacts. Works in Lexical-only mode when ``shelley[embeddings]`` is
+not installed, and full Lexical + Semantic + Hybrid RRF mode when installed.
+
+Usage:
+    uv run python -m shelley.scripts.benchmark_search [options]
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import sqlite3
+import sys
+import time
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, replace
+from pathlib import Path
+from typing import Any, Literal
+
+import yaml  # type: ignore[import-untyped]
+from rich.box import ROUNDED
+from rich.console import Console
+from rich.rule import Rule
+from rich.table import Table
+
+from shelley.search.embeddings import (
+    HybridConfig,
+    HybridSearchEngine,
+    embeddings_available,
+    fuse_rrf,
+)
+from shelley.search.sqlite_source import (
+    _SELECT_COLUMNS,
+    DEFAULT_DB_PATH,
+    LexicalConfig,
+    SearchHit,
+    SqliteSearchIndex,
+    _row_to_hit,
+    build_fts_clauses,
+    normalise_query,
+)
+from shelley.utils.style import STATUS
+
+FailureReason = Literal[
+    "PASS",
+    "NOT_IN_INDEX",
+    "LEX_ZERO_MATCH",
+    "LEX_OUTSIDE_POOL",
+    "SEM_OUTSIDE_POOL",
+    "BOTH_OUTSIDE_POOL",
+    "OUTRANKED_IN_RRF",
+]
+
+
+@dataclass(frozen=True)
+class BenchmarkCase:
+    """One query and its expected target ``cvmfs_id`` list."""
+
+    query: str
+    targets: tuple[str, ...]
+    min_hits_at_5: int = 1
+    notes: str = ""
+
+
+@dataclass(frozen=True)
+class ToolRecord:
+    """Lightweight tool metadata preloaded from ``tools``."""
+
+    rowid: int
+    cvmfs_id: str
+    biotools_id: str
+    name: str
+    description: str
+    citation_count: int
+    version_count: int
+
+
+_DEFAULT_HYBRID = HybridConfig()
+_DEFAULT_LEXICAL = _DEFAULT_HYBRID.lexical
+
+
+@dataclass(frozen=True)
+class RankParams:
+    """Tunable parameters for lexical, semantic, and hybrid RRF evaluation."""
+
+    bm25_weights: tuple[float, float, float, float, float] = (
+        _DEFAULT_LEXICAL.bm25_weights
+    )
+    coverage_exp: float = _DEFAULT_LEXICAL.coverage_exp
+    lex_citation_weight: float = _DEFAULT_LEXICAL.citation_weight
+    lex_version_weight: float = _DEFAULT_LEXICAL.version_weight
+    rrf_k: int = _DEFAULT_HYBRID.rrf_k
+    citation_beta: float = _DEFAULT_HYBRID.citation_beta
+    version_gamma: float = _DEFAULT_HYBRID.version_gamma
+    lex_weight: float = _DEFAULT_HYBRID.lexical_weight
+    sem_weight: float = _DEFAULT_HYBRID.semantic_weight
+    candidate_pool: int = _DEFAULT_HYBRID.candidate_pool
+    min_similarity: float = _DEFAULT_HYBRID.min_similarity
+    use_query_embed: bool = _DEFAULT_HYBRID.use_query_embed
+
+    def to_lexical_config(self) -> LexicalConfig:
+        """Convert lexical fields into a production ``LexicalConfig``."""
+        return LexicalConfig(
+            bm25_weights=self.bm25_weights,
+            coverage_exp=self.coverage_exp,
+            citation_weight=self.lex_citation_weight,
+            version_weight=self.lex_version_weight,
+        )
+
+    def to_hybrid_config(self) -> HybridConfig:
+        """Convert all fields into a production ``HybridConfig``."""
+        return HybridConfig(
+            lexical=self.to_lexical_config(),
+            rrf_k=self.rrf_k,
+            lexical_weight=self.lex_weight,
+            semantic_weight=self.sem_weight,
+            citation_beta=self.citation_beta,
+            version_gamma=self.version_gamma,
+            candidate_pool=self.candidate_pool,
+            min_similarity=self.min_similarity,
+            use_query_embed=self.use_query_embed,
+        )
+
+
+@dataclass(frozen=True)
+class RankedItem:
+    """One ranked tool entry (1-based rank)."""
+
+    rowid: int
+    cvmfs_id: str
+    rank: int
+    score: float
+    citation_count: int
+
+
+@dataclass(frozen=True)
+class TargetToolDiag:
+    """Per-target diagnostic row across Lexical, Semantic, and Hybrid RRF."""
+
+    requested_target: str
+    cvmfs_id: str | None
+    in_index: bool
+    citation_count: int
+    version_count: int
+    lexical_rank: int | None
+    lexical_score: float | None
+    lexical_in_pool: bool
+    semantic_rank: int | None
+    semantic_cosine: float | None
+    semantic_in_pool: bool
+    hybrid_rank: int | None
+    hybrid_score: float | None
+    failure_reason: FailureReason
+
+
+@dataclass(frozen=True)
+class ModeMetrics:
+    """IR metrics for a single ranking mode on one query."""
+
+    recall_at_k: float
+    hits_at_k: int
+    mrr: float
+    ndcg_at_k: float
+
+
+@dataclass(frozen=True)
+class QueryBenchmarkResult:
+    """Full diagnostic result for a single benchmark query."""
+
+    query: str
+    targets: tuple[str, ...]
+    min_hits_at_5: int
+    clauses: tuple[str, ...]
+    top_lexical: tuple[RankedItem, ...]
+    top_semantic: tuple[RankedItem, ...]
+    top_hybrid: tuple[RankedItem, ...]
+    target_diags: tuple[TargetToolDiag, ...]
+    lexical_metrics: ModeMetrics | None
+    semantic_metrics: ModeMetrics | None
+    hybrid_metrics: ModeMetrics | None
+    lexical_ms: float | None
+    semantic_ms: float | None
+    hybrid_ms: float | None
+
+
+@dataclass(frozen=True)
+class SuiteSummary:
+    """Mean IR metrics across all queries in a benchmark suite."""
+
+    mean_recall_at_k: float
+    mean_mrr: float
+    mean_ndcg_at_k: float
+    queries_passing: int
+    total_queries: int
+
+
+@dataclass(frozen=True)
+class SweepRow:
+    """Summary row for one parameter combination during ``--sweep``."""
+
+    rrf_k: int
+    citation_beta: float
+    lex_weight: float
+    sem_weight: float
+    candidate_pool: int
+    summary: SuiteSummary
+
+
+DEFAULT_SUITE: tuple[BenchmarkCase, ...] = (
+    BenchmarkCase(
+        query="align rnaseq reads",
+        targets=("star", "salmon", "kallisto", "bowtie2", "hisat2"),
+        min_hits_at_5=3,
+        notes="BioShell MCP RNA-seq alignment",
+    ),
+    BenchmarkCase(
+        query="transcriptomics",
+        targets=("star", "salmon", "kallisto", "bowtie2", "hisat2"),
+        min_hits_at_5=3,
+    ),
+    BenchmarkCase(
+        query="variant calling",
+        targets=("gatk", "bcftools", "freebayes", "clair3", "deepvariant"),
+        min_hits_at_5=3,
+    ),
+    BenchmarkCase(
+        query="Bacterial assembly",
+        targets=("flye", "canu", "unicycler", "spades"),
+        min_hits_at_5=3,
+    ),
+    BenchmarkCase(
+        query="assemble a bacterial genome",
+        targets=("flye", "canu", "unicycler", "spades"),
+        min_hits_at_5=3,
+    ),
+    BenchmarkCase(
+        query="make a phylogenetic tree",
+        targets=("iqtree", "raxml-ng", "beast2"),
+        min_hits_at_5=2,
+    ),
+    BenchmarkCase(
+        query="phylogenetics",
+        targets=("iqtree", "raxml-ng", "beast2"),
+        min_hits_at_5=2,
+    ),
+    BenchmarkCase(
+        query="what tools are available to cluster and annotate single-cell rnaseq",
+        targets=("scanpy", "bioconductor-singler"),
+        min_hits_at_5=2,
+    ),
+    BenchmarkCase(
+        query="scrnaseq clustering",
+        targets=("scanpy", "bioconductor-singler"),
+        min_hits_at_5=2,
+    ),
+    BenchmarkCase(
+        query="scrnaseq annotation",
+        targets=("scanpy", "bioconductor-singler"),
+        min_hits_at_5=2,
+    ),
+)
+
+
+class LoadedCorpus:
+    """Preloaded read-only view of ``search_index.db`` backed by production engines."""
+
+    def __init__(
+        self,
+        db_path: Path,
+        *,
+        load_vectors: bool = True,
+        embed_fn: Callable[[str], list[float]] | None = None,
+    ) -> None:
+        self.db_path = Path(db_path)
+        self.index = SqliteSearchIndex(self.db_path)
+        self.engine = HybridSearchEngine(lexical=self.index, embed_fn=embed_fn)
+        self.meta: dict[str, str] = self.index.meta()
+        self._embed_fn = embed_fn
+
+        conn = self.index._connect()
+        rows = conn.execute(
+            f"SELECT {_SELECT_COLUMNS} FROM tools t ORDER BY t.rowid"
+        ).fetchall()
+        self.tools_by_rowid: dict[int, ToolRecord] = {}
+        self.hits_by_rowid: dict[int, SearchHit] = {}
+        self.rowid_by_cvmfs: dict[str, int] = {}
+        for r in rows:
+            hit = _row_to_hit(r)
+            rec = ToolRecord(
+                rowid=hit.rowid,
+                cvmfs_id=hit.cvmfs_id,
+                biotools_id=hit.biotools_id,
+                name=hit.name,
+                description=hit.description,
+                citation_count=max(0, hit.citation_count),
+                version_count=max(0, hit.version_count),
+            )
+            self.hits_by_rowid[hit.rowid] = hit
+            self.tools_by_rowid[rec.rowid] = rec
+            self.rowid_by_cvmfs[rec.cvmfs_id.lower()] = rec.rowid
+
+        self._has_vectors = False
+        if load_vectors and (embed_fn is not None or embeddings_available()):
+            self._has_vectors = self.engine._load_vectors()
+
+    @property
+    def has_semantic(self) -> bool:
+        """True if vector embeddings and a query embedder are available."""
+        return self._has_vectors and (
+            self._embed_fn is not None or embeddings_available()
+        )
+
+    def close(self) -> None:
+        self.engine.close()
+
+
+def load_spec(path: Path) -> list[BenchmarkCase]:
+    """Load benchmark cases from a YAML or JSON file."""
+    text = path.read_text(encoding="utf-8")
+    raw: Any
+    if path.suffix.lower() == ".json":
+        raw = json.loads(text)
+    else:
+        raw = yaml.safe_load(text)
+
+    if not isinstance(raw, dict) or not isinstance(raw.get("queries"), list):
+        raise ValueError(f"Spec file {path} must contain a top-level 'queries' list")
+
+    cases: list[BenchmarkCase] = []
+    for idx, item in enumerate(raw["queries"]):
+        if not isinstance(item, dict):
+            raise ValueError(f"Spec entry #{idx} must be a mapping")
+        query = str(item.get("query") or "").strip()
+        targets_raw = item.get("targets")
+        if not query or not isinstance(targets_raw, list) or not targets_raw:
+            raise ValueError(
+                f"Spec entry #{idx} must define non-empty 'query' and 'targets' list"
+            )
+        targets = tuple(str(t).strip() for t in targets_raw if str(t).strip())
+        if not targets:
+            raise ValueError(f"Spec entry #{idx} has no valid target tool IDs")
+        min_hits = int(item.get("min_hits_at_5", 1))
+        notes = str(item.get("notes") or "")
+        cases.append(
+            BenchmarkCase(
+                query=query,
+                targets=targets,
+                min_hits_at_5=min_hits,
+                notes=notes,
+            )
+        )
+    if not cases:
+        raise ValueError(f"Spec file {path} contains no benchmark queries")
+    return cases
+
+
+def _hits_to_ranked(hits: list[SearchHit]) -> list[RankedItem]:
+    """Convert production ``SearchHit`` results into 1-based ``RankedItem`` rows."""
+    return [
+        RankedItem(
+            rowid=hit.rowid,
+            cvmfs_id=hit.cvmfs_id,
+            rank=rank,
+            score=hit.score,
+            citation_count=hit.citation_count,
+        )
+        for rank, hit in enumerate(hits, start=1)
+    ]
+
+
+def rank_lexical(
+    corpus: LoadedCorpus,
+    query: str,
+    params: RankParams,
+    *,
+    apply_popularity: bool = True,
+) -> tuple[list[str], list[RankedItem]]:
+    """Return ``(clauses, full_ranked_items)`` via production ``SqliteSearchIndex``."""
+    clauses = build_fts_clauses(normalise_query(query))
+    if not clauses:
+        return [], []
+    hits = corpus.index.search(
+        query,
+        limit=None,
+        apply_popularity=apply_popularity,
+        config=params.to_lexical_config(),
+    )
+    return clauses, _hits_to_ranked(hits)
+
+
+def rank_semantic(
+    corpus: LoadedCorpus, query: str, params: RankParams
+) -> list[RankedItem]:
+    """Return full-corpus ``RankedItem`` list via production ``HybridSearchEngine``."""
+    if not query.strip() or not corpus.has_semantic:
+        return []
+    hits = corpus.engine.rank_semantic(
+        query,
+        limit=None,
+        min_similarity=-math.inf,
+        use_query_embed=params.use_query_embed,
+    )
+    return _hits_to_ranked(hits)
+
+
+def rank_hybrid(
+    corpus: LoadedCorpus,
+    lexical_ranked: list[RankedItem],
+    semantic_ranked: list[RankedItem],
+    params: RankParams,
+) -> list[RankedItem]:
+    """Fuse lexical & semantic ranks via production ``fuse_rrf()``."""
+    if not semantic_ranked and not lexical_ranked:
+        return []
+    lex_hits = [
+        replace(corpus.hits_by_rowid[item.rowid], score=item.score)
+        for item in lexical_ranked
+    ]
+    sem_hits = [
+        replace(corpus.hits_by_rowid[item.rowid], score=item.score)
+        for item in semantic_ranked
+    ]
+    fused = fuse_rrf(
+        lex_hits,
+        sem_hits,
+        config=params.to_hybrid_config(),
+        limit=None,
+    )
+    return _hits_to_ranked(fused)
+
+
+def classify_target_miss(
+    *,
+    in_index: bool,
+    lexical_rank: int | None,
+    lexical_in_pool: bool,
+    semantic_rank: int | None,
+    semantic_in_pool: bool,
+    hybrid_rank: int | None,
+    top_k: int,
+    has_semantic: bool,
+    has_lexical: bool = True,
+) -> FailureReason:
+    """Classify why a target tool missed ``top_k`` (or ``PASS`` if it succeeded)."""
+    if not in_index:
+        return "NOT_IN_INDEX"
+
+    if has_semantic and has_lexical:
+        primary_rank = hybrid_rank
+    elif has_semantic:
+        primary_rank = semantic_rank
+    else:
+        primary_rank = lexical_rank
+
+    if primary_rank is not None and primary_rank <= top_k:
+        return "PASS"
+
+    if has_semantic and has_lexical:
+        if not lexical_in_pool and not semantic_in_pool:
+            if lexical_rank is None and semantic_rank is None:
+                return "LEX_ZERO_MATCH"
+            return "BOTH_OUTSIDE_POOL"
+        if lexical_rank is None:
+            return "LEX_ZERO_MATCH"
+        if not lexical_in_pool:
+            return "LEX_OUTSIDE_POOL"
+        if not semantic_in_pool:
+            return "SEM_OUTSIDE_POOL"
+        return "OUTRANKED_IN_RRF"
+
+    if has_semantic:
+        if not semantic_in_pool:
+            return "SEM_OUTSIDE_POOL"
+        return "OUTRANKED_IN_RRF"
+
+    if lexical_rank is None:
+        return "LEX_ZERO_MATCH"
+    if not lexical_in_pool:
+        return "LEX_OUTSIDE_POOL"
+    return "OUTRANKED_IN_RRF"
+
+
+def compute_metrics(
+    ranked: list[RankedItem], target_ids: set[str], top_k: int
+) -> ModeMetrics:
+    """Compute Hits@K, Recall@K, MRR, and binary NDCG@K."""
+    if not target_ids:
+        return ModeMetrics(recall_at_k=0.0, hits_at_k=0, mrr=0.0, ndcg_at_k=0.0)
+
+    top_slice = ranked[:top_k]
+    hits_at_k = sum(1 for item in top_slice if item.cvmfs_id in target_ids)
+    recall_at_k = hits_at_k / len(target_ids)
+
+    first_rank: int | None = None
+    for item in ranked:
+        if item.cvmfs_id in target_ids:
+            first_rank = item.rank
+            break
+    mrr = 1.0 / first_rank if first_rank is not None else 0.0
+
+    dcg = sum(
+        1.0 / math.log2(item.rank + 1)
+        for item in top_slice
+        if item.cvmfs_id in target_ids
+    )
+    ideal_count = min(top_k, len(target_ids))
+    idcg = sum(1.0 / math.log2(i + 1) for i in range(1, ideal_count + 1))
+    ndcg_at_k = dcg / idcg if idcg > 0.0 else 0.0
+
+    return ModeMetrics(
+        recall_at_k=recall_at_k,
+        hits_at_k=hits_at_k,
+        mrr=mrr,
+        ndcg_at_k=ndcg_at_k,
+    )
+
+
+def _resolve_target(corpus: LoadedCorpus, target: str) -> ToolRecord | None:
+    rid = corpus.rowid_by_cvmfs.get(target.strip().lower())
+    if rid is not None:
+        return corpus.tools_by_rowid[rid]
+    hit = corpus.index.lookup_tool(target)
+    if hit is not None:
+        return corpus.tools_by_rowid.get(hit.rowid)
+    return None
+
+
+def evaluate_query(
+    corpus: LoadedCorpus,
+    case: BenchmarkCase,
+    params: RankParams,
+    *,
+    top_k: int = 5,
+    include_lexical: bool = True,
+    include_semantic: bool = True,
+) -> QueryBenchmarkResult:
+    """Evaluate a single ``BenchmarkCase`` across Lexical, Semantic, and Hybrid."""
+    clauses: list[str] = []
+    lexical_ranked: list[RankedItem] = []
+    lexical_ms: float | None = None
+    if include_lexical:
+        t0 = time.perf_counter()
+        clauses, lexical_ranked = rank_lexical(corpus, case.query, params)
+        lexical_ms = (time.perf_counter() - t0) * 1000.0
+
+    run_semantic = include_semantic and corpus.has_semantic
+    run_hybrid = include_lexical and run_semantic
+    semantic_ranked: list[RankedItem] = []
+    hybrid_ranked: list[RankedItem] = []
+    semantic_ms: float | None = None
+    hybrid_ms: float | None = None
+
+    if run_semantic:
+        t1 = time.perf_counter()
+        semantic_ranked = rank_semantic(corpus, case.query, params)
+        semantic_ms = (time.perf_counter() - t1) * 1000.0
+
+    if run_hybrid:
+        _, hybrid_lexical_ranked = rank_lexical(
+            corpus, case.query, params, apply_popularity=False
+        )
+        t2 = time.perf_counter()
+        hybrid_ranked = rank_hybrid(
+            corpus, hybrid_lexical_ranked, semantic_ranked, params
+        )
+        hybrid_ms = (time.perf_counter() - t2) * 1000.0
+
+    lex_map = {item.cvmfs_id: item for item in lexical_ranked}
+    sem_map = {item.cvmfs_id: item for item in semantic_ranked}
+    hyb_map = {item.cvmfs_id: item for item in hybrid_ranked}
+
+    resolved_targets: set[str] = set()
+    diags: list[TargetToolDiag] = []
+
+    for req_target in case.targets:
+        rec = _resolve_target(corpus, req_target)
+        if rec is None:
+            diags.append(
+                TargetToolDiag(
+                    requested_target=req_target,
+                    cvmfs_id=None,
+                    in_index=False,
+                    citation_count=0,
+                    version_count=0,
+                    lexical_rank=None,
+                    lexical_score=None,
+                    lexical_in_pool=False,
+                    semantic_rank=None,
+                    semantic_cosine=None,
+                    semantic_in_pool=False,
+                    hybrid_rank=None,
+                    hybrid_score=None,
+                    failure_reason="NOT_IN_INDEX",
+                )
+            )
+            continue
+
+        resolved_targets.add(rec.cvmfs_id)
+        lex_item = lex_map.get(rec.cvmfs_id)
+        sem_item = sem_map.get(rec.cvmfs_id)
+        hyb_item = hyb_map.get(rec.cvmfs_id)
+
+        lex_rank = lex_item.rank if lex_item is not None else None
+        sem_rank = sem_item.rank if sem_item is not None else None
+        hyb_rank = hyb_item.rank if hyb_item is not None else None
+
+        lex_in_pool = lex_rank is not None and lex_rank <= params.candidate_pool
+        sem_in_pool = (
+            sem_item is not None
+            and sem_item.score >= params.min_similarity
+            and sem_item.rank <= params.candidate_pool
+        )
+
+        reason = classify_target_miss(
+            in_index=True,
+            lexical_rank=lex_rank,
+            lexical_in_pool=lex_in_pool,
+            semantic_rank=sem_rank,
+            semantic_in_pool=sem_in_pool,
+            hybrid_rank=hyb_rank,
+            top_k=top_k,
+            has_semantic=run_semantic,
+            has_lexical=include_lexical,
+        )
+        diags.append(
+            TargetToolDiag(
+                requested_target=req_target,
+                cvmfs_id=rec.cvmfs_id,
+                in_index=True,
+                citation_count=rec.citation_count,
+                version_count=rec.version_count,
+                lexical_rank=lex_rank,
+                lexical_score=lex_item.score if lex_item is not None else None,
+                lexical_in_pool=lex_in_pool,
+                semantic_rank=sem_rank,
+                semantic_cosine=sem_item.score if sem_item is not None else None,
+                semantic_in_pool=sem_in_pool,
+                hybrid_rank=hyb_rank,
+                hybrid_score=hyb_item.score if hyb_item is not None else None,
+                failure_reason=reason,
+            )
+        )
+
+    lex_metrics = (
+        compute_metrics(lexical_ranked, resolved_targets, top_k)
+        if include_lexical
+        else None
+    )
+    sem_metrics = (
+        compute_metrics(semantic_ranked, resolved_targets, top_k)
+        if run_semantic
+        else None
+    )
+    hyb_metrics = (
+        compute_metrics(hybrid_ranked, resolved_targets, top_k) if run_hybrid else None
+    )
+
+    return QueryBenchmarkResult(
+        query=case.query,
+        targets=case.targets,
+        min_hits_at_5=case.min_hits_at_5,
+        clauses=tuple(clauses),
+        top_lexical=tuple(lexical_ranked[:top_k]),
+        top_semantic=tuple(semantic_ranked[:top_k]),
+        top_hybrid=tuple(hybrid_ranked[:top_k]),
+        target_diags=tuple(diags),
+        lexical_metrics=lex_metrics,
+        semantic_metrics=sem_metrics,
+        hybrid_metrics=hyb_metrics,
+        lexical_ms=lexical_ms,
+        semantic_ms=semantic_ms,
+        hybrid_ms=hybrid_ms,
+    )
+
+
+def summarize_suite(
+    results: list[QueryBenchmarkResult], mode: Literal["lexical", "semantic", "hybrid"]
+) -> SuiteSummary | None:
+    """Aggregate mean IR metrics across a suite for one ranking mode."""
+    metrics_list: list[tuple[ModeMetrics, int]] = []
+    for res in results:
+        if mode == "lexical":
+            m: ModeMetrics | None = res.lexical_metrics
+        elif mode == "semantic":
+            m = res.semantic_metrics
+        else:
+            m = res.hybrid_metrics
+        if m is None:
+            return None
+        metrics_list.append((m, res.min_hits_at_5))
+
+    if not metrics_list:
+        return SuiteSummary(0.0, 0.0, 0.0, 0, 0)
+
+    n = len(metrics_list)
+    return SuiteSummary(
+        mean_recall_at_k=sum(m.recall_at_k for m, _ in metrics_list) / n,
+        mean_mrr=sum(m.mrr for m, _ in metrics_list) / n,
+        mean_ndcg_at_k=sum(m.ndcg_at_k for m, _ in metrics_list) / n,
+        queries_passing=sum(1 for m, req in metrics_list if m.hits_at_k >= req),
+        total_queries=n,
+    )
+
+
+def run_sweep(
+    corpus: LoadedCorpus,
+    cases: list[BenchmarkCase],
+    base_params: RankParams,
+    *,
+    top_k: int = 5,
+    rrf_ks: tuple[int, ...] = (10, 25, 60),
+    citation_betas: tuple[float, ...] = (0.0, 0.05, 0.15, 0.25, 0.40),
+    weight_pairs: tuple[tuple[float, float], ...] = (
+        (1.0, 1.0),
+        (1.5, 1.0),
+        (1.0, 1.5),
+        (0.5, 1.0),
+    ),
+    candidate_pools: tuple[int, ...] = (50, 100, 250),
+) -> list[SweepRow]:
+    """Precompute lexical & semantic lists once, then sweep Hybrid RRF grids in memory."""
+    if not corpus.has_semantic:
+        raise RuntimeError(
+            "Parameter sweep requires semantic embeddings (shelley[embeddings] + vectors)."
+        )
+
+    precomputed: list[
+        tuple[BenchmarkCase, set[str], list[RankedItem], list[RankedItem]]
+    ] = []
+    for case in cases:
+        _, lex_ranked = rank_lexical(
+            corpus, case.query, base_params, apply_popularity=False
+        )
+        sem_ranked = rank_semantic(corpus, case.query, base_params)
+        resolved = {
+            rec.cvmfs_id
+            for t in case.targets
+            if (rec := _resolve_target(corpus, t)) is not None
+        }
+        precomputed.append((case, resolved, lex_ranked, sem_ranked))
+
+    rows: list[SweepRow] = []
+    for rrf_k in rrf_ks:
+        for beta in citation_betas:
+            for lex_w, sem_w in weight_pairs:
+                for pool in candidate_pools:
+                    p = RankParams(
+                        bm25_weights=base_params.bm25_weights,
+                        coverage_exp=base_params.coverage_exp,
+                        lex_citation_weight=base_params.lex_citation_weight,
+                        lex_version_weight=base_params.lex_version_weight,
+                        rrf_k=rrf_k,
+                        citation_beta=beta,
+                        version_gamma=base_params.version_gamma,
+                        lex_weight=lex_w,
+                        sem_weight=sem_w,
+                        candidate_pool=pool,
+                        min_similarity=base_params.min_similarity,
+                        use_query_embed=base_params.use_query_embed,
+                    )
+                    recall_sum = 0.0
+                    mrr_sum = 0.0
+                    ndcg_sum = 0.0
+                    passing = 0
+                    for case, resolved, lex_ranked, sem_ranked in precomputed:
+                        hyb_ranked = rank_hybrid(corpus, lex_ranked, sem_ranked, p)
+                        m = compute_metrics(hyb_ranked, resolved, top_k)
+                        recall_sum += m.recall_at_k
+                        mrr_sum += m.mrr
+                        ndcg_sum += m.ndcg_at_k
+                        if m.hits_at_k >= case.min_hits_at_5:
+                            passing += 1
+                    n = len(precomputed) or 1
+                    rows.append(
+                        SweepRow(
+                            rrf_k=rrf_k,
+                            citation_beta=beta,
+                            lex_weight=lex_w,
+                            sem_weight=sem_w,
+                            candidate_pool=pool,
+                            summary=SuiteSummary(
+                                mean_recall_at_k=recall_sum / n,
+                                mean_mrr=mrr_sum / n,
+                                mean_ndcg_at_k=ndcg_sum / n,
+                                queries_passing=passing,
+                                total_queries=len(precomputed),
+                            ),
+                        )
+                    )
+
+    rows.sort(
+        key=lambda r: (
+            -r.summary.queries_passing,
+            -round(r.summary.mean_recall_at_k, 6),
+            -round(r.summary.mean_mrr, 6),
+            -round(r.summary.mean_ndcg_at_k, 6),
+            r.rrf_k,
+            r.citation_beta,
+        )
+    )
+    return rows
+
+
+def _fmt_item(item: RankedItem | None, targets: set[str]) -> str:
+    if item is None:
+        return "—"
+    label = f"{item.cvmfs_id} ({item.score:.3f})"
+    if item.cvmfs_id in targets:
+        return f"[green]{label}[/green]"
+    return label
+
+
+def _fmt_rank(rank: int | None, in_pool: bool) -> str:
+    if rank is None:
+        return "—"
+    mark = STATUS["success"][0] if in_pool else STATUS["error"][0]
+    return f"#{rank} {mark}"
+
+
+def render_report(
+    results: list[QueryBenchmarkResult],
+    top_k: int,
+    *,
+    console: Console | None = None,
+) -> None:
+    """Render side-by-side Top-K tables, target diagnostics, and suite summary."""
+    out = console if console is not None else Console()
+
+    for res in results:
+        resolved_set = {d.cvmfs_id for d in res.target_diags if d.cvmfs_id is not None}
+        has_lex = res.lexical_metrics is not None
+        has_sem = res.semantic_metrics is not None
+        has_hyb = res.hybrid_metrics is not None
+
+        timing_parts: list[str] = []
+        if res.lexical_ms is not None:
+            timing_parts.append(f"lex {res.lexical_ms:.1f}ms")
+        if res.semantic_ms is not None:
+            timing_parts.append(f"sem {res.semantic_ms:.1f}ms")
+        if res.hybrid_ms is not None:
+            timing_parts.append(f"rrf {res.hybrid_ms:.1f}ms")
+        timing = " | ".join(timing_parts)
+        out.print(Rule(f"[bold]{res.query}[/bold]  ({timing})"))
+        if has_lex:
+            out.print(f"[dim]FTS5 clauses: {', '.join(res.clauses) or '(none)'}[/dim]")
+
+        top_table = Table(box=ROUNDED, title=f"Top-{top_k} Comparison")
+        top_table.add_column("Rank", justify="right", no_wrap=True)
+        if has_lex:
+            top_table.add_column("Lexical (score)")
+        if has_sem:
+            top_table.add_column("Semantic (cos)")
+        if has_hyb:
+            top_table.add_column("Hybrid RRF (score)")
+
+        for i in range(top_k):
+            top_cells = [f"#{i + 1}"]
+            if has_lex:
+                lex_i = res.top_lexical[i] if i < len(res.top_lexical) else None
+                top_cells.append(_fmt_item(lex_i, resolved_set))
+            if has_sem:
+                sem_i = res.top_semantic[i] if i < len(res.top_semantic) else None
+                top_cells.append(_fmt_item(sem_i, resolved_set))
+            if has_hyb:
+                hyb_i = res.top_hybrid[i] if i < len(res.top_hybrid) else None
+                top_cells.append(_fmt_item(hyb_i, resolved_set))
+            top_table.add_row(*top_cells)
+        out.print(top_table)
+
+        diag_table = Table(box=ROUNDED, title="Target Tool Diagnostics")
+        diag_table.add_column("Target")
+        diag_table.add_column("Resolved")
+        diag_table.add_column("Cites", justify="right", no_wrap=True)
+        diag_table.add_column("Vers", justify="right", no_wrap=True)
+        if has_lex:
+            diag_table.add_column("Lex", justify="right", no_wrap=True)
+            diag_table.add_column("LexSc", justify="right", no_wrap=True)
+        if has_sem:
+            diag_table.add_column("Sem", justify="right", no_wrap=True)
+            diag_table.add_column("Cos", justify="right", no_wrap=True)
+        if has_hyb:
+            diag_table.add_column("RRF", justify="right", no_wrap=True)
+            diag_table.add_column("RRFSc", justify="right", no_wrap=True)
+        diag_table.add_column("Diagnosis")
+
+        for d in res.target_diags:
+            reason_style = "green" if d.failure_reason == "PASS" else "yellow"
+            row_cells = [
+                d.requested_target,
+                d.cvmfs_id or "—",
+                str(d.citation_count) if d.in_index else "—",
+                str(d.version_count) if d.in_index else "—",
+            ]
+            if has_lex:
+                row_cells.extend(
+                    [
+                        _fmt_rank(d.lexical_rank, d.lexical_in_pool),
+                        f"{d.lexical_score:.3f}"
+                        if d.lexical_score is not None
+                        else "—",
+                    ]
+                )
+            if has_sem:
+                row_cells.extend(
+                    [
+                        _fmt_rank(d.semantic_rank, d.semantic_in_pool),
+                        f"{d.semantic_cosine:.3f}"
+                        if d.semantic_cosine is not None
+                        else "—",
+                    ]
+                )
+            if has_hyb:
+                row_cells.extend(
+                    [
+                        f"#{d.hybrid_rank}" if d.hybrid_rank is not None else "—",
+                        f"{d.hybrid_score:.4f}" if d.hybrid_score is not None else "—",
+                    ]
+                )
+            row_cells.append(f"[{reason_style}]{d.failure_reason}[/{reason_style}]")
+            diag_table.add_row(*row_cells)
+        out.print(diag_table)
+
+    summary_table = Table(box=ROUNDED, title=f"Suite Summary (K={top_k})")
+    summary_table.add_column("Mode", no_wrap=True)
+    summary_table.add_column(f"Mean Recall@{top_k}", justify="right")
+    summary_table.add_column("Mean MRR", justify="right")
+    summary_table.add_column(f"Mean NDCG@{top_k}", justify="right")
+    summary_table.add_column("Passing Queries", justify="right")
+
+    modes: tuple[Literal["lexical", "semantic", "hybrid"], ...] = (
+        "lexical",
+        "semantic",
+        "hybrid",
+    )
+    for mode_name in modes:
+        s = summarize_suite(results, mode_name)
+        if s is None:
+            continue
+        summary_table.add_row(
+            mode_name,
+            f"{s.mean_recall_at_k:.3f}",
+            f"{s.mean_mrr:.3f}",
+            f"{s.mean_ndcg_at_k:.3f}",
+            f"{s.queries_passing}/{s.total_queries}",
+        )
+    out.print(summary_table)
+
+
+def render_sweep(
+    rows: list[SweepRow],
+    top_k: int,
+    *,
+    limit: int = 10,
+    console: Console | None = None,
+) -> None:
+    """Render top parameter sweep configurations."""
+    out = console if console is not None else Console()
+    table = Table(
+        box=ROUNDED, title=f"Top {min(limit, len(rows))} Sweep Configurations"
+    )
+    table.add_column("#", justify="right")
+    table.add_column("rrf_k", justify="right")
+    table.add_column("beta", justify="right")
+    table.add_column("w_lex", justify="right")
+    table.add_column("w_sem", justify="right")
+    table.add_column("pool", justify="right")
+    table.add_column("Pass", justify="right")
+    table.add_column(f"Recall@{top_k}", justify="right")
+    table.add_column("MRR", justify="right")
+    table.add_column(f"NDCG@{top_k}", justify="right")
+
+    for idx, row in enumerate(rows[:limit], start=1):
+        s = row.summary
+        table.add_row(
+            str(idx),
+            str(row.rrf_k),
+            f"{row.citation_beta:.2f}",
+            f"{row.lex_weight:.1f}",
+            f"{row.sem_weight:.1f}",
+            str(row.candidate_pool),
+            f"{s.queries_passing}/{s.total_queries}",
+            f"{s.mean_recall_at_k:.3f}",
+            f"{s.mean_mrr:.3f}",
+            f"{s.mean_ndcg_at_k:.3f}",
+        )
+    out.print(table)
+
+
+def build_json_payload(
+    corpus: LoadedCorpus,
+    params: RankParams,
+    top_k: int,
+    results: list[QueryBenchmarkResult],
+) -> dict[str, Any]:
+    """Build a JSON-serialisable dictionary for ``--json`` / ``--out``."""
+    summary: dict[str, Any] = {}
+    modes: tuple[Literal["lexical", "semantic", "hybrid"], ...] = (
+        "lexical",
+        "semantic",
+        "hybrid",
+    )
+    for mode_name in modes:
+        s = summarize_suite(results, mode_name)
+        if s is not None:
+            summary[mode_name] = asdict(s)
+    return {
+        "db_path": str(corpus.db_path),
+        "index_meta": corpus.meta,
+        "params": asdict(params),
+        "top_k": top_k,
+        "queries": [asdict(r) for r in results],
+        "summary": summary,
+    }
+
+
+def _parse_bm25_weights(raw: str) -> tuple[float, float, float, float, float]:
+    parts = [p.strip() for p in raw.split(",") if p.strip()]
+    if len(parts) != 5:
+        raise ValueError("--bm25-weights must have exactly 5 comma-separated floats")
+    vals = tuple(float(p) for p in parts)
+    return (vals[0], vals[1], vals[2], vals[3], vals[4])
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(
+        description="Developer search rank benchmark (Lexical vs Semantic vs Hybrid RRF)."
+    )
+    parser.add_argument("--db", type=Path, default=DEFAULT_DB_PATH)
+    parser.add_argument("--spec", type=Path, default=None)
+    parser.add_argument("--query", type=str, default=None)
+    parser.add_argument("--targets", type=str, default=None)
+    parser.add_argument("--top-k", type=int, default=5)
+    parser.add_argument("--no-semantic", action="store_true")
+    parser.add_argument(
+        "--no-lexical", "--semantic-only", action="store_true", dest="no_lexical"
+    )
+    parser.add_argument(
+        "--use-query-embed",
+        action=argparse.BooleanOptionalAction,
+        default=_DEFAULT_HYBRID.use_query_embed,
+        help="Use BGE query_embed() instruction prefix (default: enabled)",
+    )
+    parser.add_argument(
+        "--bm25-weights",
+        type=str,
+        default=",".join(str(w) for w in _DEFAULT_LEXICAL.bm25_weights),
+    )
+    parser.add_argument(
+        "--coverage-exp", type=float, default=_DEFAULT_LEXICAL.coverage_exp
+    )
+    parser.add_argument(
+        "--lex-citation-weight",
+        type=float,
+        default=_DEFAULT_LEXICAL.citation_weight,
+    )
+    parser.add_argument(
+        "--lex-version-weight",
+        type=float,
+        default=_DEFAULT_LEXICAL.version_weight,
+    )
+    parser.add_argument("--rrf-k", type=int, default=_DEFAULT_HYBRID.rrf_k)
+    parser.add_argument(
+        "--citation-beta", type=float, default=_DEFAULT_HYBRID.citation_beta
+    )
+    parser.add_argument(
+        "--version-gamma", type=float, default=_DEFAULT_HYBRID.version_gamma
+    )
+    parser.add_argument(
+        "--lex-weight", type=float, default=_DEFAULT_HYBRID.lexical_weight
+    )
+    parser.add_argument(
+        "--sem-weight", type=float, default=_DEFAULT_HYBRID.semantic_weight
+    )
+    parser.add_argument(
+        "--candidate-pool", type=int, default=_DEFAULT_HYBRID.candidate_pool
+    )
+    parser.add_argument(
+        "--min-similarity", type=float, default=_DEFAULT_HYBRID.min_similarity
+    )
+    parser.add_argument("--sweep", action="store_true")
+    parser.add_argument("--json", action="store_true", dest="as_json")
+    parser.add_argument("--out", type=Path, default=None)
+    args = parser.parse_args(argv)
+
+    if args.top_k < 1:
+        parser.error("--top-k must be >= 1")
+    if args.candidate_pool < 1:
+        parser.error("--candidate-pool must be >= 1")
+    if args.no_lexical and args.no_semantic:
+        parser.error("Cannot combine --no-lexical with --no-semantic")
+    if args.no_lexical and args.sweep:
+        parser.error("--sweep requires both lexical and semantic modes")
+
+    try:
+        bm25_weights = _parse_bm25_weights(args.bm25_weights)
+    except ValueError as exc:
+        parser.error(str(exc))
+
+    if args.query:
+        if not args.targets:
+            parser.error("--targets is required when --query is set")
+        targets = tuple(t.strip() for t in args.targets.split(",") if t.strip())
+        if not targets:
+            parser.error("--targets must list at least one tool ID")
+        cases = [BenchmarkCase(query=args.query, targets=targets)]
+    elif args.spec is not None:
+        cases = load_spec(args.spec)
+    else:
+        cases = list(DEFAULT_SUITE)
+
+    params = RankParams(
+        bm25_weights=bm25_weights,
+        coverage_exp=args.coverage_exp,
+        lex_citation_weight=args.lex_citation_weight,
+        lex_version_weight=args.lex_version_weight,
+        rrf_k=args.rrf_k,
+        citation_beta=args.citation_beta,
+        version_gamma=args.version_gamma,
+        lex_weight=args.lex_weight,
+        sem_weight=args.sem_weight,
+        candidate_pool=args.candidate_pool,
+        min_similarity=args.min_similarity,
+        use_query_embed=args.use_query_embed,
+    )
+
+    try:
+        corpus = LoadedCorpus(args.db, load_vectors=not args.no_semantic)
+    except (FileNotFoundError, sqlite3.Error) as exc:
+        print(f"Error opening search index {args.db}: {exc}", file=sys.stderr)
+        sys.exit(1)
+
+    try:
+        if args.no_lexical and not corpus.has_semantic:
+            print(
+                "Error: --no-lexical / --semantic-only requires semantic embeddings "
+                "(shelley[embeddings] + precomputed vectors in search_index.db).",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+
+        if args.sweep:
+            sweep_rows = run_sweep(corpus, cases, params, top_k=args.top_k)
+            if args.as_json:
+                print(json.dumps([asdict(r) for r in sweep_rows[:20]], indent=2))
+            else:
+                render_sweep(sweep_rows, top_k=args.top_k)
+            if args.out is not None:
+                args.out.write_text(
+                    json.dumps([asdict(r) for r in sweep_rows], indent=2),
+                    encoding="utf-8",
+                )
+            return
+
+        results = [
+            evaluate_query(
+                corpus,
+                case,
+                params,
+                top_k=args.top_k,
+                include_lexical=not args.no_lexical,
+                include_semantic=not args.no_semantic,
+            )
+            for case in cases
+        ]
+        payload = build_json_payload(corpus, params, args.top_k, results)
+        if args.out is not None:
+            args.out.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        if args.as_json:
+            print(json.dumps(payload, indent=2))
+        else:
+            render_report(results, top_k=args.top_k)
+    finally:
+        corpus.close()
+
+
+if __name__ == "__main__":
+    main()
