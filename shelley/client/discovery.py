@@ -17,6 +17,7 @@ from ..errors import AmbiguousTag, ShelleyError
 from ..galaxy.catalogue import GalaxyCatalogue
 from ..galaxy.exposer import ShpcExposer
 from ..results import FindResult, TagState
+from ..search.embeddings import embeddings_available
 from ..search.rsec import RsecSource
 from ..tools.lmod import Lmod
 from ..utils.args import parse_force_flag, parse_limit, parse_verbose
@@ -191,11 +192,22 @@ def run_search(argv: list[str]) -> int:
                 )
             )
             return 1
+    mode = services.last_search_mode()
+    if mode == "lexical":
+        if not embeddings_available():
+            print_warning(
+                r"Embeddings not installed — using lexical-only search. "
+                r"Install shelley\[embeddings] for hybrid semantic search."
+            )
+        else:
+            print_warning(
+                "Semantic search unavailable — falling back to lexical-only search."
+            )
     if not results:
         console.print(
             ShelleyStyle.create_error_panel(
                 "No Results",
-                f"No tools matched '{query}'.",
+                f"No tools matched '{query}' (mode: {mode}).",
                 "Try broader terms — e.g. 'alignment' instead of 'short-read alignment'",
             )
         )
@@ -208,7 +220,7 @@ def run_search(argv: list[str]) -> int:
             items,
             f"[heading]Results for '[primary]{query}[/primary]' ({total} match{suffix}){info}[/heading]",
         )
-        print_find_hint(source_note="RSEC bio.tools (CVMFS-available tools)")
+        print_find_hint(source_note="RSEC bio.tools (CVMFS-available tools)", mode=mode)
 
     paginate(results, render_page)
     return 0

@@ -16,6 +16,7 @@ from shelley.galaxy.registry import LocalRegistry
 from shelley.results import TagState
 from shelley.scripts import build_search_index as sh_build_index
 from shelley.search.base import MetadataSource
+from shelley.search.embeddings import HybridSearchEngine
 from shelley.search.sqlite_source import SqliteSearchIndex
 from shelley.tags import Tag
 from shelley.tools.lmod import Lmod
@@ -438,6 +439,51 @@ def test_run_search_missing_index_renders_error_panel(monkeypatch, capsys):
     assert "shelley-build-index" in out
 
 
+@pytest.mark.parametrize(
+    ("emb_installed", "expect_fragment"),
+    [
+        (False, "shelley[embeddings]"),
+        (True, "falling back to lexical-only search"),
+    ],
+)
+def test_run_search_shows_lexical_mode_and_warning(
+    emb_installed, expect_fragment, monkeypatch, capsys
+):
+    monkeypatch.setattr(
+        discovery.services,
+        "search",
+        lambda query, source=None, catalogue=None, limit=5: [
+            ("gatk4", "Genome Analysis Toolkit")
+        ],
+    )
+    monkeypatch.setattr(discovery.services, "last_search_mode", lambda: "lexical")
+    monkeypatch.setattr(discovery, "embeddings_available", lambda: emb_installed)
+
+    got = discovery.run_search(["variant", "calling"])
+    out = capsys.readouterr().out
+    assert got == 0
+    assert "Mode: lexical" in out
+    assert expect_fragment in out
+
+
+def test_not_run_search_warns_in_hybrid_mode(monkeypatch, capsys):
+    monkeypatch.setattr(
+        discovery.services,
+        "search",
+        lambda query, source=None, catalogue=None, limit=5: [
+            ("gatk4", "Genome Analysis Toolkit")
+        ],
+    )
+    monkeypatch.setattr(discovery.services, "last_search_mode", lambda: "hybrid")
+    monkeypatch.setattr(discovery, "embeddings_available", lambda: True)
+
+    got = discovery.run_search(["variant", "calling"])
+    out = capsys.readouterr().out
+    assert got == 0
+    assert "Mode: hybrid" in out
+    assert "lexical-only" not in out
+
+
 # ------------------------------------------------------------------ SQLite services
 INDEX_RSEC = [
     {
@@ -534,6 +580,14 @@ def test_search_custom_catalogue_filters_index_hits(index, tmp_path):
     got = [cid for cid, _ in services.search("alignment", index, cat)]
     expect = ["samtools"]
     assert got == expect
+
+
+def test_search_accepts_hybrid_engine(index):
+    engine = HybridSearchEngine(lexical=index)
+    got = [cid for cid, _ in services.search("alignment", engine)]
+    expect = ["star", "samtools"]
+    assert got == expect
+    assert services.last_search_mode() == "lexical"
 
 
 def test_not_search_mutates_metadata_source_entries(catalogue):
