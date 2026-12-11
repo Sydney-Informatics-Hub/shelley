@@ -69,6 +69,7 @@ shelley interactive
 | Tutorial | [docs/tutorials/nfcore-rnaseq.md](docs/tutorials/nfcore-rnaseq.md) | Run an nf-core RNA-seq pipeline using CVMFS containers |
 | How-to | [docs/how-to/install.md](docs/how-to/install.md) | Install/update on a VM or BioShell image |
 | How-to | [docs/how-to/find-and-search.md](docs/how-to/find-and-search.md) | find, search |
+| How-to | [docs/how-to/benchmark-and-tune-search.md](docs/how-to/benchmark-and-tune-search.md) | How search ranking works and how to benchmark/tune results |
 | How-to | [docs/how-to/build-modules.md](docs/how-to/build-modules.md) | build and batch operations |
 | How-to | [docs/how-to/clean-modules.md](docs/how-to/clean-modules.md) | Uninstall a specific tool version |
 | How-to | [docs/how-to/maintain-corpus.md](docs/how-to/maintain-corpus.md) | Update data artifacts |
