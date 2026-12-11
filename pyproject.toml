@@ -35,6 +35,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+embeddings = [
+    "numpy>=1.26",
+    "fastembed>=0.4",
+]
 dev = [
     "pytest>=6.0",
     "pytest-asyncio",
