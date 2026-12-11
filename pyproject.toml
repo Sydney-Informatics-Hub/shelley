@@ -49,6 +49,7 @@ dev = [
 shelley = "shelley.client.cli:main"
 shelley-build-rsec = "shelley.scripts.build_rsec_meta:main"
 shelley-build-galaxy = "shelley.scripts.build_galaxy_cache:main"
+shelley-build-index = "shelley.scripts.build_search_index:main"
 
 [project.urls]
 Homepage = "https://github.com/Sydney-Informatics-Hub/shelley"
@@ -100,3 +101,7 @@ python_version = "3.11"
 warn_return_any = true
 warn_unused_configs = true
 disallow_untyped_defs = true
+
+[[tool.mypy.overrides]]
+module = ["fastembed", "fastembed.*", "numpy", "numpy.*"]
+ignore_missing_imports = true
