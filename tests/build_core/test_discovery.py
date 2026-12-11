@@ -1,20 +1,26 @@
 """find, search and clean on the new core (migration plan batch 4)."""
 
+import gzip
+import json
 import sys
+from pathlib import Path
 
 import pytest
 
 import shelley.client.discovery as discovery
 from shelley import privilege, services
 from shelley.errors import AmbiguousTag
-from shelley.galaxy.catalogue import GalaxyCatalogue
+from shelley.galaxy.catalogue import DEFAULT_SNAPSHOT, GalaxyCatalogue
 from shelley.galaxy.exposer import ShpcExposer
 from shelley.galaxy.registry import LocalRegistry
 from shelley.results import TagState
+from shelley.scripts import build_search_index as sh_build_index
 from shelley.search.base import MetadataSource
+from shelley.search.sqlite_source import SqliteSearchIndex
 from shelley.tags import Tag
 from shelley.tools.lmod import Lmod
 from shelley.tools.shpc import ShpcFailed
+from shelley.utils import args as sh_args
 from shelley.utils import globals as gl
 
 from .conftest import MULLED, golden_entries
@@ -358,3 +364,184 @@ def test_find_verbose_flags(flags, catalogue, monkeypatch):
     monkeypatch.setattr(discovery.RsecSource, "load", lambda self: None)
     assert discovery.run_find(["samtools", *flags]) == 0
     assert seen == {"query": "samtools", "verbose": True}
+
+
+@pytest.mark.parametrize(
+    ("argv", "expect"),
+    [
+        ([], (5, [])),
+        (["variant", "calling", "-n", "10"], (10, ["variant", "calling"])),
+        (["--limit", "3", "qc"], (3, ["qc"])),
+        (["-n=7", "rnaseq"], (7, ["rnaseq"])),
+        (["--limit=12", "align"], (12, ["align"])),
+    ],
+)
+def test_parse_limit_extracts_flag_and_positionals(argv, expect):
+    got = sh_args.parse_limit(argv, default=5)
+    assert got == expect
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["-n"],
+        ["--limit"],
+        ["-n", "0"],
+        ["-n", "-2"],
+        ["--limit=abc"],
+    ],
+)
+def test_not_parse_limit_accepts_invalid_values(argv):
+    with pytest.raises(ValueError):
+        sh_args.parse_limit(argv, default=5)
+
+
+@pytest.mark.parametrize(
+    ("argv", "expect_query", "expect_limit"),
+    [
+        (["variant", "calling"], "variant calling", 5),
+        (["variant", "calling", "-n", "10"], "variant calling", 10),
+    ],
+)
+def test_run_search_passes_limit_and_renders_results(
+    argv, expect_query, expect_limit, monkeypatch, capsys
+):
+    seen = {}
+
+    def fake_search(query, source=None, catalogue=None, limit=5):
+        seen.update(query=query, limit=limit)
+        return [("gatk4", "Genome Analysis Toolkit")]
+
+    monkeypatch.setattr(discovery.services, "search", fake_search)
+    got = discovery.run_search(argv)
+    out = capsys.readouterr().out
+    assert got == 0
+    assert seen == {"query": expect_query, "limit": expect_limit}
+    assert "gatk4" in out
+
+
+def test_not_run_search_accepts_invalid_limit(capsys):
+    got = discovery.run_search(["-n", "0", "qc"])
+    out = capsys.readouterr().out
+    assert got == 1
+    assert "Usage" in out
+
+
+def test_run_search_missing_index_renders_error_panel(monkeypatch, capsys):
+    def missing_search(query, source=None, catalogue=None, limit=5):
+        raise FileNotFoundError("search_index.db")
+
+    monkeypatch.setattr(discovery.services, "search", missing_search)
+    got = discovery.run_search(["variant", "calling"])
+    out = capsys.readouterr().out
+    assert got == 1
+    assert "shelley-build-index" in out
+
+
+# ------------------------------------------------------------------ SQLite services
+INDEX_RSEC = [
+    {
+        "id": "samtools",
+        "name": "SAMtools",
+        "description": "Utilities for SAM/BAM alignment files",
+        "edam-operations": ["Read mapping"],
+        "citation_count": 5000,
+    },
+    {
+        "id": "star",
+        "name": "STAR",
+        "description": "RNA-seq read alignment",
+        "citation_count": 12000,
+    },
+]
+
+
+def _write_snapshot(path: Path, entries: list[tuple[str, str]]) -> Path:
+    rows = [
+        {
+            "entry_name": f"{tool}:{tag}",
+            "tool_name": tool,
+            "tag": tag,
+            "path": f"/cvmfs/singularity.galaxyproject.org/all/{tool}:{tag}",
+            "size_bytes": 1,
+            "mtime": 0.0,
+        }
+        for tool, tag in entries
+    ]
+    doc = {
+        "generated_at": "test",
+        "cvmfs_root": "test",
+        "entry_count": len(rows),
+        "entries": rows,
+        "tool_names": sorted({tool for tool, _ in entries}),
+    }
+    with gzip.open(path, "wt", encoding="utf-8") as f:
+        json.dump(doc, f)
+    return path
+
+
+@pytest.fixture
+def index_catalogue(galaxy_mount, galaxy_snapshot):
+    entries = golden_entries()
+    return GalaxyCatalogue(
+        snapshot=galaxy_snapshot(entries), mount=galaxy_mount(entries)
+    )
+
+
+@pytest.fixture
+def index(index_catalogue, tmp_path):
+    rsec_path = tmp_path / "index_rsec.json.gz"
+    db_path = tmp_path / "search_index.db"
+    with gzip.open(rsec_path, "wt", encoding="utf-8") as f:
+        json.dump({"source_commit": "test", "entries": INDEX_RSEC}, f)
+    sh_build_index.build_index(
+        rsec_path, index_catalogue.snapshot, db_path, generate_embeddings=False
+    )
+    idx = SqliteSearchIndex(db_path)
+    yield idx
+    idx.close()
+
+
+def test_search_index_returns_cvmfs_ids_with_descriptions(index):
+    got = services.search("alignment", index)
+    expect = [
+        ("star", "RNA-seq read alignment"),
+        ("samtools", "Utilities for SAM/BAM alignment files"),
+    ]
+    assert got == expect
+
+
+def test_search_index_respects_limit(index):
+    got = services.search("alignment", index, limit=1)
+    assert len(got) == 1
+
+
+def test_search_default_snapshot_skips_tool_ids(index, monkeypatch, tmp_path):
+    cat = GalaxyCatalogue(snapshot=DEFAULT_SNAPSHOT, mount=tmp_path)
+    monkeypatch.setattr(cat, "tool_ids", lambda: pytest.fail("tool_ids called"))
+    monkeypatch.setattr(services, "get_default_search_index", lambda: index)
+
+    got = services.search("alignment", None, cat)
+    assert len(got) == 2
+
+
+def test_search_custom_catalogue_filters_index_hits(index, tmp_path):
+    snap = _write_snapshot(
+        tmp_path / "only_samtools.json.gz", [("samtools", "1.21--h50ea8bc_3")]
+    )
+    cat = GalaxyCatalogue(snapshot=snap, mount=tmp_path)
+
+    got = [cid for cid, _ in services.search("alignment", index, cat)]
+    expect = ["samtools"]
+    assert got == expect
+
+
+def test_not_search_mutates_metadata_source_entries(catalogue):
+    src = Source(
+        [
+            SAMTOOLS_META,
+            {"id": "seurat", "name": "Seurat", "description": "alignment-free"},
+        ]
+    )
+    services.search("alignment", src, catalogue)
+    assert len(src.entries) == 2
