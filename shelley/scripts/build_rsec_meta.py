@@ -174,6 +174,37 @@ def _parse_functions(functions: Any) -> tuple[list[str], list[str], list[str]]:
     )
 
 
+def _parse_citation_count(publications: Any) -> int:
+    """Sum deduplicated Europe PMC citation counts from bio.tools publications."""
+    if not isinstance(publications, list):
+        return 0
+    seen_ids: set[tuple[str, str, str]] = set()
+    total = 0
+    for pub in publications:
+        if not isinstance(pub, dict):
+            continue
+        key = (
+            str(pub.get("pmid") or "").strip(),
+            str(pub.get("pmcid") or "").strip(),
+            str(pub.get("doi") or "").strip().lower(),
+        )
+        if any(key):
+            if key in seen_ids:
+                continue
+            seen_ids.add(key)
+        metadata = pub.get("metadata")
+        raw_count = (
+            metadata.get("citationCount") if isinstance(metadata, dict) else None
+        )
+        if isinstance(raw_count, bool):
+            continue
+        try:
+            total += max(0, int(raw_count or 0))
+        except (TypeError, ValueError):
+            continue
+    return total
+
+
 def parse_biotools_json(path: Path) -> dict | None:
     """Parse one *.biotools.json file into the entry schema; return None to skip."""
     try:
@@ -202,6 +233,7 @@ def parse_biotools_json(path: Path) -> dict | None:
         "edam-topics": topics,
         "edam-inputs": inputs,
         "edam-outputs": outputs,
+        "citation_count": _parse_citation_count(raw.get("publication")),
     }
 
 
@@ -230,6 +262,7 @@ ASSESSED_FIELDS = [
     "edam-topics",
     "edam-inputs",
     "edam-outputs",
+    "citation_count",
 ]
 
 
