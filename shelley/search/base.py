@@ -5,6 +5,11 @@ MetadataSource defines the shared interface (load, search, __len__) and the
 text-processing helpers that both RsecSource and ToolfinderSource use.
 Subclasses only need to implement load() and search().
 
+Note: ``HybridSearchEngine`` (falling back to ``SqliteSearchIndex`` on
+``shelley/data/search_index.db`` when ``shelley[embeddings]`` is absent) is the
+default production search engine; ``MetadataSource`` remains supported for test
+injection and direct corpus inspection.
+
 Why not an ABC (Abstract Base Class)?
 ABCs enforce interface compliance at instantiation time via Python's metaclass
 machinery, which adds a layer of indirection that's hard to follow without

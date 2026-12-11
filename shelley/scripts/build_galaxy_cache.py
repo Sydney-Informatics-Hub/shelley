@@ -108,7 +108,7 @@ def scan_entries(cvmfs_path: Path) -> list[CacheEntry]:
 
 
 def write_artifact(entries: list[CacheEntry], cvmfs_root: Path, out_path: Path) -> None:
-    tool_names = sorted({e["tool_name"] for e in entries})
+    tool_names = sorted({e["tool_name"] for e in entries if e["tag"]})
     doc: CacheDocument = {
         "generated_at": datetime.now(UTC).isoformat(),
         "cvmfs_root": str(cvmfs_root),
@@ -161,7 +161,7 @@ def main() -> None:
 
     print(f"\nArtifact : {args.out}")
     print(f"Entries  : {len(entries)}")
-    print(f"Tools    : {len(set(e['tool_name'] for e in entries))}")
+    print(f"Tools    : {len({e['tool_name'] for e in entries if e['tag']})}")
 
 
 if __name__ == "__main__":

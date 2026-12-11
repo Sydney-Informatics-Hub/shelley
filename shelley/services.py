@@ -11,6 +11,7 @@ Interactive prompting and rendering stay in ``shelley.client``; this module only
 callables for them, so it runs headless in tests.
 """
 
+import copy
 import re
 from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
@@ -18,7 +19,7 @@ from difflib import get_close_matches
 
 from .builder.shpc_settings import ensure_shared_shpc_settings
 from .errors import AmbiguousTag, ShelleyError, TagRequired
-from .galaxy.catalogue import GalaxyCatalogue
+from .galaxy.catalogue import DEFAULT_SNAPSHOT, GalaxyCatalogue
 from .galaxy.exposer import Curate, ShpcExposer
 from .results import (
     BuildResult,
@@ -30,6 +31,8 @@ from .results import (
     VersionRow,
 )
 from .search.base import MetadataSource
+from .search.embeddings import HybridSearchEngine
+from .search.sqlite_source import DEFAULT_DB_PATH, SqliteSearchIndex
 from .tags import Tag, newest_first
 from .utils.perms import apply_build_umask, ensure_shared_layout
 
@@ -161,6 +164,24 @@ def build_resolved(
 
 # ---------------------------------------------------------------------- find / search
 
+_DEFAULT_INDEX: HybridSearchEngine | None = None
+_LAST_SEARCH_MODE: str = "lexical"
+
+
+def last_search_mode() -> str:
+    """Return the search mode (``'hybrid'`` or ``'lexical'``) used by the last ``search()`` call."""
+    return _LAST_SEARCH_MODE
+
+
+def get_default_search_index() -> HybridSearchEngine:
+    """The shared HybridSearchEngine for DEFAULT_DB_PATH, opened lazily and reused."""
+    global _DEFAULT_INDEX
+    if _DEFAULT_INDEX is None or _DEFAULT_INDEX.db_path != DEFAULT_DB_PATH:
+        if _DEFAULT_INDEX is not None:
+            _DEFAULT_INDEX.close()
+        _DEFAULT_INDEX = HybridSearchEngine(db_path=DEFAULT_DB_PATH)
+    return _DEFAULT_INDEX
+
 
 class NotInstalled(ShelleyError):
     def __init__(self, tool: str, requested: str | None, installed: list[str]):
@@ -227,19 +248,58 @@ def find(
 
 
 def search(
-    query: str, source: MetadataSource, catalogue: GalaxyCatalogue
+    query: str,
+    source: MetadataSource | SqliteSearchIndex | HybridSearchEngine | None = None,
+    catalogue: GalaxyCatalogue | None = None,
+    limit: int | None = 5,
 ) -> list[tuple[str, str]]:
-    """(name, description) of tools matching ``query`` that have a Galaxy container."""
-    ids = {t.replace("-", "_") for t in catalogue.tool_ids()}
-    source.entries = [
-        e
-        for e in source.entries
-        if (e.get("id") or "").lower().replace("-", "_") in ids
-    ]
-    names = source.search(query)
+    """(name, description) of the top ``limit`` tools matching ``query``.
+
+    The default path ranks with the pre-built SQLite index (upgrading to Hybrid
+    RRF when ``shelley[embeddings]`` is installed) and returns installable
+    ``cvmfs_id`` names. A custom ``MetadataSource`` is searched on a filtered copy so
+    the caller's ``source.entries`` is never mutated.
+    """
+    global _LAST_SEARCH_MODE
+    if source is None or isinstance(source, (SqliteSearchIndex, HybridSearchEngine)):
+        index: SqliteSearchIndex | HybridSearchEngine | None = (
+            source
+            if isinstance(source, (SqliteSearchIndex, HybridSearchEngine))
+            else None
+        )
+        index = index or get_default_search_index()
+        if catalogue is None or catalogue.snapshot == DEFAULT_SNAPSHOT:
+            hits = index.search(query, limit=limit)
+        else:
+            ids = {t.replace("-", "_") for t in catalogue.tool_ids()}
+            hits = [
+                h
+                for h in index.search(query, limit=None)
+                if h.cvmfs_id.lower().replace("-", "_") in ids
+            ]
+            if limit is not None:
+                hits = hits[:limit]
+        _LAST_SEARCH_MODE = (
+            index.last_mode if isinstance(index, HybridSearchEngine) else "lexical"
+        )
+        return [(h.cvmfs_id, h.description) for h in hits]
+
+    _LAST_SEARCH_MODE = "lexical"
+
+    view = copy.copy(source)
+    if catalogue is not None:
+        ids = {t.replace("-", "_") for t in catalogue.tool_ids()}
+        view.entries = [
+            e
+            for e in source.entries
+            if (e.get("id") or "").lower().replace("-", "_") in ids
+        ]
+    else:
+        view.entries = list(source.entries)
+    names = view.search(query, limit=limit)
     described = {
         str(e.get("name") or e.get("id") or ""): str(e.get("description") or "")
-        for e in source.entries
+        for e in view.entries
     }
     return [(n, described.get(n, "")) for n in names]
 

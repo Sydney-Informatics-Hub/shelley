@@ -17,9 +17,10 @@ from ..errors import AmbiguousTag, ShelleyError
 from ..galaxy.catalogue import GalaxyCatalogue
 from ..galaxy.exposer import ShpcExposer
 from ..results import FindResult, TagState
+from ..search.embeddings import embeddings_available
 from ..search.rsec import RsecSource
 from ..tools.lmod import Lmod
-from ..utils.args import parse_force_flag, parse_verbose
+from ..utils.args import parse_force_flag, parse_limit, parse_verbose
 from ..utils.render import paginate, print_find_hint, render_tool_table
 from ..utils.style import ShelleyStyle, console, print_info, print_warning
 
@@ -168,29 +169,45 @@ def _table(title: str) -> Table:
 
 # ------------------------------------------------------------------ search
 def run_search(argv: list[str]) -> int:
-    if not argv:
-        print_warning("Missing search terms")
-        print_info("Usage: [command]shelley search <description>[/command]")
+    try:
+        limit, positional = parse_limit(argv, default=5)
+    except ValueError as exc:
+        print_warning(str(exc))
+        print_info("Usage: [command]shelley search <description> [-n N][/command]")
         return 1
-    query = " ".join(argv)
+    if not positional:
+        print_warning("Missing search terms")
+        print_info("Usage: [command]shelley search <description> [-n N][/command]")
+        return 1
+    query = " ".join(positional)
     with ShelleyStyle.create_status(f"Searching for: {query}"):
         try:
-            source = RsecSource().load()
+            results = services.search(query, limit=limit)
         except FileNotFoundError:
             console.print(
                 ShelleyStyle.create_error_panel(
                     "Corpus Not Found",
-                    "rsec_meta.json.gz is missing.",
-                    "Run: shelley-build-rsec",
+                    "search_index.db is missing.",
+                    "Run: shelley-build-index",
                 )
             )
             return 1
-        results = services.search(query, source, GalaxyCatalogue())
+    mode = services.last_search_mode()
+    if mode == "lexical":
+        if not embeddings_available():
+            print_warning(
+                r"Embeddings not installed — using lexical-only search. "
+                r"Install shelley\[embeddings] for hybrid semantic search."
+            )
+        else:
+            print_warning(
+                "Semantic search unavailable — falling back to lexical-only search."
+            )
     if not results:
         console.print(
             ShelleyStyle.create_error_panel(
                 "No Results",
-                f"No tools matched '{query}'.",
+                f"No tools matched '{query}' (mode: {mode}).",
                 "Try broader terms — e.g. 'alignment' instead of 'short-read alignment'",
             )
         )
@@ -203,7 +220,7 @@ def run_search(argv: list[str]) -> int:
             items,
             f"[heading]Results for '[primary]{query}[/primary]' ({total} match{suffix}){info}[/heading]",
         )
-        print_find_hint(source_note="RSEC bio.tools (CVMFS-available tools)")
+        print_find_hint(source_note="RSEC bio.tools (CVMFS-available tools)", mode=mode)
 
     paginate(results, render_page)
     return 0

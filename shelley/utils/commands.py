@@ -13,8 +13,8 @@ CORE_COMMANDS = [
         "example": "find fastqc",
     },
     {
-        "command": "search <description>",
-        "description": "Search for tools by function",
+        "command": "search <description> [-n N]",
+        "description": "Search for tools by function (top 5 by default)",
         "example": "search quality control",
     },
     {

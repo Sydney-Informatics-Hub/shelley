@@ -69,9 +69,14 @@ def render_tool_table(
     console.print(table)
 
 
-def print_find_hint(source_note: str | None = None) -> None:
+def print_find_hint(source_note: str | None = None, mode: str | None = None) -> None:
     """Print the 'use shelley find' footer line."""
-    suffix = f" · Source: {source_note}" if source_note else ""
+    parts = []
+    if source_note:
+        parts.append(f"Source: {source_note}")
+    if mode:
+        parts.append(f"Mode: {mode}")
+    suffix = f" · {' · '.join(parts)}" if parts else ""
     console.print(
         f"[muted]For more information about a specific tool, use "
         f"[command]shelley find <name>[/command]{suffix}[/muted]"
