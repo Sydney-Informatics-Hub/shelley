@@ -47,9 +47,7 @@ shelley search "variant calling"
 shelley search "de novo assembly"
 ```
 
-Each result shows why it matched. Shorter technical phrases work better than full sentences.
-
-> **Note:** Search is under active development. Results are currently alphabetical — relevance ranking is coming.
+`search` returns the top 5 ranked CVMFS-available tools by default (pass `-n N` / `--limit N` for more), displaying each tool's installable name, description, and active search mode (`Mode: hybrid` when `shelley[embeddings]` is installed, or `Mode: lexical` otherwise). Shorter technical phrases work best in lexical-only mode, while hybrid mode also handles natural-language queries.
 
 ## Step 3 — Check available versions
 

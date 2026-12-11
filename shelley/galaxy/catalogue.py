@@ -81,9 +81,35 @@ class GalaxyCatalogue:
                 return self._index[key]
         return None
 
+    @cached_property
+    def _tool_ids(self) -> set[str]:
+        """Lower-cased tool names, read from ``tool_names`` when present."""
+        with gzip.open(self.snapshot, "rt", encoding="utf-8") as f:
+            doc = json.load(f)
+        tool_names = doc.get("tool_names")
+        if isinstance(tool_names, list):
+            entries = doc.get("entries")
+            tagless: set[str] = set()
+            tagged: set[str] = set()
+            if isinstance(entries, list):
+                for entry in entries:
+                    if not isinstance(entry, dict):
+                        continue
+                    name = entry.get("tool_name")
+                    if not isinstance(name, str):
+                        continue
+                    if entry.get("tag"):
+                        tagged.add(name.lower())
+                    else:
+                        tagless.add(name.lower())
+            return {name.lower() for name in tool_names if isinstance(name, str)} - (
+                tagless - tagged
+            )
+        return set(self._index)
+
     def tool_ids(self) -> set[str]:
         """Every tool name in the snapshot, lower-cased."""
-        return set(self._index)
+        return set(self._tool_ids)
 
     def name(self, tool: str) -> str:
         """The tool's name as spelled on the mount (``STAR-Fusion`` -> ``star-fusion``)."""

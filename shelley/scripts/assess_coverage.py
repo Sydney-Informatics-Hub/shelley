@@ -3,9 +3,9 @@
 Report field-coverage statistics for shelley metadata sources.
 
 Usage:
-    python3 shelley/scripts/assess_coverage.py [rsec|toolfinder]
+    python3 shelley/scripts/assess_coverage.py [rsec|toolfinder|index]
 
-Without an argument, both sources are reported.
+Without an argument, all available sources are reported.
 Reads the committed artifacts — no network access required.
 """
 
@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -21,6 +22,7 @@ import yaml
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 RSEC_FILE = DATA_DIR / "rsec_meta.json.gz"
 TF_FILE = DATA_DIR / "toolfinder_meta.yaml"
+INDEX_FILE = DATA_DIR / "search_index.db"
 
 TF_FIELDS = [
     "id",
@@ -45,6 +47,7 @@ RSEC_FIELDS = [
     "edam-topics",
     "edam-inputs",
     "edam-outputs",
+    "citation_count",
 ]
 
 
@@ -94,16 +97,45 @@ def report_rsec() -> None:
         print(f"  {field:<22} {pct:>8.1f}%  {_bar(pct)}")
 
 
+def report_index() -> None:
+    if not INDEX_FILE.exists():
+        print(f"[index] File not found: {INDEX_FILE}", file=sys.stderr)
+        print("[index] Run: shelley-build-index", file=sys.stderr)
+        return
+    uri = f"{INDEX_FILE.resolve().as_uri()}?mode=ro"
+    conn = sqlite3.connect(uri, uri=True)
+    try:
+        meta = dict(conn.execute("SELECT key, value FROM index_meta").fetchall())
+    finally:
+        conn.close()
+    print(f"[index]  {INDEX_FILE}")
+    for key in (
+        "schema_version",
+        "generated_at",
+        "tool_count",
+        "rsec_source_commit",
+        "galaxy_generated_at",
+        "embedding_model",
+        "embedding_dim",
+    ):
+        print(f"  {key:<20}: {meta.get(key, 'unknown')}")
+
+
 def main() -> None:
-    sources = sys.argv[1:] or ["rsec", "toolfinder"]
+    sources = sys.argv[1:] or ["rsec", "toolfinder", "index"]
     for src in sources:
         src = src.lower()
         if src in ("rsec", "r"):
             report_rsec()
         elif src in ("toolfinder", "tf", "t"):
             report_toolfinder()
+        elif src in ("index", "i"):
+            report_index()
         else:
-            print(f"Unknown source '{src}'. Use: rsec, toolfinder", file=sys.stderr)
+            print(
+                f"Unknown source '{src}'. Use: rsec, toolfinder, index",
+                file=sys.stderr,
+            )
             sys.exit(1)
         print()
 
