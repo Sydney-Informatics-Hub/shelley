@@ -86,7 +86,7 @@ Keyword search struggles when a user paraphrases a task (e.g. `"tool that finds 
 
 1. **Query embedding:** embeds the raw query (without stopword stripping) using `BAAI/bge-small-en-v1.5` via `query_embed()` (which prepends BGE's retrieval instruction prefix).
 2. **Cosine similarity:** computes the dot product (cosine similarity, since vectors are L2-normalised) against all ~2,968 precomputed tool vectors.
-3. **Minimum similarity floor (`0.45`):** discards candidates with cosine similarity below `0.45` (`--min-similarity`). This prevents gibberish or off-topic queries from returning unrelated tools when lexical search also finds zero matches.
+3. **Two-tier minimum similarity floor (`0.45` / `0.72`):** when lexical search finds at least one match, semantic candidates with cosine similarity below `0.45` (`--min-similarity`) are discarded; when lexical search finds zero matches, the stricter `0.72` floor (`--semantic-only-min-similarity`) applies so gibberish or off-topic queries return `"No Results"` despite `BAAI/bge-small-en-v1.5`'s high baseline cosine similarity (~`0.55`–`0.70`).
 4. **Candidate pool & tie-breaking:** sorts surviving candidates deterministically by `(-round(sim, 6), cvmfs_id)` and keeps the **top 250**.
 
 ---
@@ -139,7 +139,8 @@ All production defaults live in `LexicalConfig` (`shelley/search/sqlite_source.p
 | Citation boost (`beta`) | `0.30` | `--citation-beta` | Multiplicative citation weight in hybrid mode |
 | Version boost (`gamma`) | `0.35` | `--version-gamma` | Multiplicative CVMFS release version weight in hybrid mode |
 | Candidate pool | `250` | `--candidate-pool` | Top-N lexical and top-N semantic candidates fused by RRF |
-| Semantic similarity floor | `0.45` | `--min-similarity` | Minimum cosine similarity required to enter semantic pool |
+| Semantic similarity floor | `0.45` | `--min-similarity` | Minimum cosine similarity required to enter semantic pool when lexical hits exist |
+| Semantic-only floor | `0.72` | `--semantic-only-min-similarity` | Stricter cosine floor when lexical search returns zero matches (filters gibberish) |
 | BGE query prefix | Enabled (`True`) | `--[no-]use-query-embed` | Use `query_embed()` retrieval instruction prefix vs raw `embed()` |
 
 ---
@@ -255,7 +256,7 @@ For each query, the tool prints two tables, followed by an overall **Suite Summa
      - `Target` → `Resolved` (`cvmfs_id` in `search_index.db`, or `—` if absent)
      - `Cites` (`citation_count`) and `Vers` (`version_count`)
      - `Lex` / `LexSc`: full-corpus lexical rank (`√` if within `candidate_pool`, `×` if outside) and lexical score
-     - `Sem` / `Cos`: full-corpus semantic rank (`√` if `cos >= min_similarity` and within `candidate_pool`, `×` otherwise) and cosine similarity
+     - `Sem` / `Cos`: full-corpus semantic rank (`√` if `cos >= active floor` and within `candidate_pool`, `×` otherwise) and cosine similarity
      - `RRF` / `RRFSc`: final hybrid rank and score
      - `Diagnosis`: automatic classification of why a target passed or missed Top-K (see table below)
 
@@ -339,7 +340,7 @@ By default, `--sweep` searches across:
    - Short keyword queries (`"variant calling"`, `"phylogenetics"`)
    - Multi-concept narrowing queries (`"genomics quality"` — tools matching *both* concepts like `quast` and `multiqc` should outrank single-concept tools)
    - Natural-language questions (`"what tools are available to cluster and annotate single-cell rnaseq"`)
-   - Off-topic / nonsense sanity checks (`--query "asdfghjkl zxcvbnm" --targets "star"` — verify Top-5 Hybrid stays **empty**, confirming `--min-similarity` isn't set too low)
+   - Off-topic / nonsense sanity checks (`--query "asdfghjkl zxcvbnm" --targets "star"` — verify Top-5 Hybrid stays **empty**, confirming `--semantic-only-min-similarity` / `--min-similarity` isn't set too low)
 3. **Inspect `Diagnosis` before turning knobs:** if a flagship tool shows `NOT_IN_INDEX` or `LEX_ZERO_MATCH`, flag it as a metadata/matching/synonym issue rather than distorting global RRF weights to compensate.
 4. **Watch for overfitting:** prefer simple, well-justified parameter sets that improve **both** the built-in 10-query suite and your custom domain spec without degrading lexical-only (`--no-semantic`) results.
 5. **Share your findings:** send your YAML spec file, the exact CLI flags you tested, and your before/after `--out` JSON files to the Shelley maintainers. Production defaults are centralised in `LexicalConfig` (`shelley/search/sqlite_source.py`) and `HybridConfig` (`shelley/search/embeddings.py`), so verified improvements can be adopted cleanly in one place.
@@ -368,7 +369,8 @@ By default, `--sweep` searches across:
 | `--lex-weight FLOAT` | `1.0` | Lexical rank weight in RRF |
 | `--sem-weight FLOAT` | `1.0` | Semantic rank weight in RRF |
 | `--candidate-pool INT` | `250` | Max lexical and semantic candidates fused by RRF |
-| `--min-similarity FLOAT` | `0.45` | Minimum cosine similarity for semantic candidates |
+| `--min-similarity FLOAT` | `0.45` | Minimum cosine similarity for semantic candidates when lexical hits exist |
+| `--semantic-only-min-similarity FLOAT` | `0.72` | Stricter cosine floor when lexical search finds zero matches |
 | `--sweep` | `False` | Run in-memory Hybrid RRF parameter grid sweep |
 | `--json` | `False` | Print JSON output to stdout instead of Rich tables |
 | `--out PATH` | `None` | Write full JSON benchmark or sweep results to a file |

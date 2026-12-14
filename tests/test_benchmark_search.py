@@ -2,6 +2,7 @@
 
 import gzip
 import json
+import math
 import sqlite3
 import struct
 from pathlib import Path
@@ -576,3 +577,41 @@ def test_benchmark_lexical_matches_production_index(
     got = [(item.cvmfs_id, round(item.score, 6)) for item in res.top_lexical]
     expect = [(hit.cvmfs_id, round(hit.score, 6)) for hit in prod]
     assert got == expect
+
+
+@pytest.mark.parametrize(
+    ("sem_only_floor", "expect_ids", "expect_in_pool"),
+    [
+        (0.72, [], False),
+        (0.60, ["star"], True),
+    ],
+)
+def test_benchmark_hybrid_applies_semantic_only_floor_for_zero_lexical(
+    vec_db: Path,
+    sem_only_floor: float,
+    expect_ids: list[str],
+    expect_in_pool: bool,
+) -> None:
+    mid_vec = [0.65, 0.0, 0.0, math.sqrt(1.0 - 0.65**2)]
+    params = sh_benchmark.RankParams(semantic_only_min_similarity=sem_only_floor)
+    corpus = sh_benchmark.LoadedCorpus(
+        vec_db, load_vectors=True, embed_fn=lambda _: mid_vec
+    )
+    engine = sh_embeddings.HybridSearchEngine(
+        db_path=vec_db, embed_fn=lambda _: mid_vec
+    )
+    try:
+        case = sh_benchmark.BenchmarkCase(
+            query="zzznonexistentgibberish", targets=("star",)
+        )
+        res = sh_benchmark.evaluate_query(corpus, case, params, top_k=5)
+        prod = engine.search(case.query, limit=5, config=params.to_hybrid_config())
+    finally:
+        corpus.close()
+        engine.close()
+
+    got = [(item.cvmfs_id, round(item.score, 6)) for item in res.top_hybrid]
+    expect = [(hit.cvmfs_id, round(hit.score, 6)) for hit in prod]
+    assert got == expect
+    assert [cid for cid, _ in got] == expect_ids
+    assert res.target_diags[0].semantic_in_pool is expect_in_pool

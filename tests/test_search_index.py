@@ -1092,7 +1092,7 @@ def test_not_hybrid_search_drops_semantic_hit_at_or_above_threshold(
     vec_db = _write_vector_db(tmp_path)
     engine = sh_embeddings.HybridSearchEngine(
         db_path=vec_db,
-        embed_fn=lambda _: [0.5, 0.0, 0.8660254, 0.0],
+        embed_fn=lambda _: [0.75, 0.0, math.sqrt(1.0 - 0.75**2), 0.0],
     )
     try:
         got = [h.cvmfs_id for h in engine.search("zzznonexistentgibberish", limit=5)]
@@ -1391,3 +1391,65 @@ def test_hybrid_embed_query_respects_use_query_embed_false(
     got_vec = engine._embed_query("align rnaseq reads")
     assert got_vec == [0.0, 1.0, 0.0, 0.0]
     assert calls == ["embed:align rnaseq reads"]
+
+
+def test_fuse_rrf_keeps_mid_similarity_semantic_hit_when_lexical_matches(
+    tmp_path: Path,
+) -> None:
+    vec_db = _write_vector_db(tmp_path)
+    mid_vec = [0.65, 0.0, math.sqrt(1.0 - 0.65**2), 0.0]
+    engine = sh_embeddings.HybridSearchEngine(
+        db_path=vec_db, embed_fn=lambda _: mid_vec
+    )
+    try:
+        lex_hits = engine.lexical.search(
+            "alignment", limit=None, apply_popularity=False
+        )
+        sem_hits = engine.rank_semantic(
+            "alignment", limit=None, min_similarity=-math.inf
+        )
+        via_fuse = sh_embeddings.fuse_rrf(lex_hits, sem_hits, limit=5)
+        via_search = engine.search("alignment", limit=5)
+    finally:
+        engine.close()
+
+    assert [h.cvmfs_id for h in via_fuse] == ["alpha", "beta", "gamma"]
+    assert [h.cvmfs_id for h in via_search] == ["alpha", "beta", "gamma"]
+
+
+def test_not_fuse_rrf_returns_semantic_hit_below_semantic_only_floor(
+    tmp_path: Path,
+) -> None:
+    vec_db = _write_vector_db(tmp_path)
+    mid_vec = [0.65, 0.0, math.sqrt(1.0 - 0.65**2), 0.0]
+    high_vec = [0.75, 0.0, math.sqrt(1.0 - 0.75**2), 0.0]
+
+    engine_mid = sh_embeddings.HybridSearchEngine(
+        db_path=vec_db, embed_fn=lambda _: mid_vec
+    )
+    engine_high = sh_embeddings.HybridSearchEngine(
+        db_path=vec_db, embed_fn=lambda _: high_vec
+    )
+    try:
+        sem_mid = engine_mid.rank_semantic(
+            "zzznonexistent", limit=None, min_similarity=-math.inf
+        )
+        assert sem_mid[0].score == pytest.approx(0.65, abs=1e-4)
+        assert sh_embeddings.fuse_rrf([], sem_mid, limit=5) == []
+        assert engine_mid.search("zzznonexistent", limit=5) == []
+
+        sem_high = engine_high.rank_semantic(
+            "zzznonexistent", limit=None, min_similarity=-math.inf
+        )
+        assert [h.cvmfs_id for h in sh_embeddings.fuse_rrf([], sem_high, limit=5)] == [
+            "gamma"
+        ]
+        assert [h.cvmfs_id for h in engine_high.search("zzznonexistent", limit=5)] == [
+            "gamma"
+        ]
+        strict_cfg = sh_embeddings.HybridConfig(min_similarity=0.80)
+        assert sh_embeddings.fuse_rrf([], sem_high, config=strict_cfg, limit=5) == []
+        assert engine_high.search("zzznonexistent", limit=5, config=strict_cfg) == []
+    finally:
+        engine_mid.close()
+        engine_high.close()

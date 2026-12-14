@@ -101,6 +101,7 @@ class RankParams:
     sem_weight: float = _DEFAULT_HYBRID.semantic_weight
     candidate_pool: int = _DEFAULT_HYBRID.candidate_pool
     min_similarity: float = _DEFAULT_HYBRID.min_similarity
+    semantic_only_min_similarity: float = _DEFAULT_HYBRID.semantic_only_min_similarity
     use_query_embed: bool = _DEFAULT_HYBRID.use_query_embed
 
     def to_lexical_config(self) -> LexicalConfig:
@@ -123,6 +124,7 @@ class RankParams:
             version_gamma=self.version_gamma,
             candidate_pool=self.candidate_pool,
             min_similarity=self.min_similarity,
+            semantic_only_min_similarity=self.semantic_only_min_similarity,
             use_query_embed=self.use_query_embed,
         )
 
@@ -610,9 +612,14 @@ def evaluate_query(
         hyb_rank = hyb_item.rank if hyb_item is not None else None
 
         lex_in_pool = lex_rank is not None and lex_rank <= params.candidate_pool
+        sem_floor = (
+            params.min_similarity
+            if lexical_ranked
+            else max(params.min_similarity, params.semantic_only_min_similarity)
+        )
         sem_in_pool = (
             sem_item is not None
-            and sem_item.score >= params.min_similarity
+            and sem_item.score >= sem_floor
             and sem_item.rank <= params.candidate_pool
         )
 
@@ -761,6 +768,9 @@ def run_sweep(
                         sem_weight=sem_w,
                         candidate_pool=pool,
                         min_similarity=base_params.min_similarity,
+                        semantic_only_min_similarity=(
+                            base_params.semantic_only_min_similarity
+                        ),
                         use_query_embed=base_params.use_query_embed,
                     )
                     recall_sum = 0.0
@@ -1082,6 +1092,11 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--min-similarity", type=float, default=_DEFAULT_HYBRID.min_similarity
     )
+    parser.add_argument(
+        "--semantic-only-min-similarity",
+        type=float,
+        default=_DEFAULT_HYBRID.semantic_only_min_similarity,
+    )
     parser.add_argument("--sweep", action="store_true")
     parser.add_argument("--json", action="store_true", dest="as_json")
     parser.add_argument("--out", type=Path, default=None)
@@ -1125,6 +1140,7 @@ def main(argv: list[str] | None = None) -> None:
         sem_weight=args.sem_weight,
         candidate_pool=args.candidate_pool,
         min_similarity=args.min_similarity,
+        semantic_only_min_similarity=args.semantic_only_min_similarity,
         use_query_embed=args.use_query_embed,
     )
 

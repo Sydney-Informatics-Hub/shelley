@@ -37,6 +37,7 @@ CITATION_BETA = 0.30
 VERSION_GAMMA = 0.35
 CANDIDATE_POOL = 250
 SEMANTIC_MIN_SIMILARITY = 0.45
+SEMANTIC_ONLY_MIN_SIMILARITY = 0.72
 
 _ROWID_CHUNK_SIZE = 500
 
@@ -53,6 +54,7 @@ class HybridConfig:
     version_gamma: float = VERSION_GAMMA
     candidate_pool: int = CANDIDATE_POOL
     min_similarity: float = SEMANTIC_MIN_SIMILARITY
+    semantic_only_min_similarity: float = SEMANTIC_ONLY_MIN_SIMILARITY
     use_query_embed: bool = True
 
     def __post_init__(self) -> None:
@@ -72,7 +74,12 @@ def fuse_rrf(
     """Fuse ranked lexical and semantic ``SearchHit`` lists via RRF + adoption boost."""
     cfg = config if config is not None else HybridConfig()
     lex_pool = lexical_hits[: cfg.candidate_pool]
-    sem_pool = [hit for hit in semantic_hits if hit.score >= cfg.min_similarity][
+    sem_floor = (
+        cfg.min_similarity
+        if lex_pool
+        else max(cfg.min_similarity, cfg.semantic_only_min_similarity)
+    )
+    sem_pool = [hit for hit in semantic_hits if hit.score >= sem_floor][
         : cfg.candidate_pool
     ]
 
@@ -206,6 +213,7 @@ class HybridSearchEngine:
         lexical_weight: float | None = None,
         semantic_weight: float | None = None,
         min_similarity: float | None = None,
+        semantic_only_min_similarity: float | None = None,
     ) -> None:
         cfg = config if config is not None else HybridConfig()
         if lexical is not None and config is None:
@@ -217,6 +225,8 @@ class HybridSearchEngine:
             overrides["semantic_weight"] = semantic_weight
         if min_similarity is not None:
             overrides["min_similarity"] = min_similarity
+        if semantic_only_min_similarity is not None:
+            overrides["semantic_only_min_similarity"] = semantic_only_min_similarity
         if overrides:
             cfg = replace(cfg, **overrides)
 
@@ -249,6 +259,11 @@ class HybridSearchEngine:
     def min_similarity(self) -> float:
         """Minimum cosine similarity required for semantic candidates."""
         return self.config.min_similarity
+
+    @property
+    def semantic_only_min_similarity(self) -> float:
+        """Minimum cosine similarity when lexical search finds zero matches."""
+        return self.config.semantic_only_min_similarity
 
     @property
     def db_path(self) -> Path:
@@ -452,11 +467,19 @@ class HybridSearchEngine:
                 query, limit=limit, apply_popularity=True, cfg=cfg
             )
 
+        lexical_hits = self._lexical_search(
+            query, limit=cfg.candidate_pool, apply_popularity=False, cfg=cfg
+        )
+        sem_floor = (
+            cfg.min_similarity
+            if lexical_hits
+            else max(cfg.min_similarity, cfg.semantic_only_min_similarity)
+        )
         try:
             semantic_hits = self.rank_semantic(
                 raw_query,
                 limit=cfg.candidate_pool,
-                min_similarity=cfg.min_similarity,
+                min_similarity=sem_floor,
                 use_query_embed=cfg.use_query_embed,
             )
         except Exception as exc:
@@ -468,9 +491,6 @@ class HybridSearchEngine:
                 query, limit=limit, apply_popularity=True, cfg=cfg
             )
 
-        lexical_hits = self._lexical_search(
-            query, limit=cfg.candidate_pool, apply_popularity=False, cfg=cfg
-        )
         fused = fuse_rrf(lexical_hits, semantic_hits, config=cfg, limit=limit)
         self.last_mode = "hybrid"
         return fused
