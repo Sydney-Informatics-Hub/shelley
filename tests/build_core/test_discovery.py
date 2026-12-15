@@ -16,11 +16,11 @@ from shelley.galaxy.registry import LocalRegistry
 from shelley.results import TagState
 from shelley.scripts import build_search_index as sh_build_index
 from shelley.search.base import MetadataSource
+from shelley.search.embeddings import HybridSearchEngine
 from shelley.search.sqlite_source import SqliteSearchIndex
 from shelley.tags import Tag
 from shelley.tools.lmod import Lmod
 from shelley.tools.shpc import ShpcFailed
-from shelley.utils import args as sh_args
 from shelley.utils import globals as gl
 
 from .conftest import MULLED, golden_entries
@@ -366,36 +366,6 @@ def test_find_verbose_flags(flags, catalogue, monkeypatch):
     assert seen == {"query": "samtools", "verbose": True}
 
 
-@pytest.mark.parametrize(
-    ("argv", "expect"),
-    [
-        ([], (5, [])),
-        (["variant", "calling", "-n", "10"], (10, ["variant", "calling"])),
-        (["--limit", "3", "qc"], (3, ["qc"])),
-        (["-n=7", "rnaseq"], (7, ["rnaseq"])),
-        (["--limit=12", "align"], (12, ["align"])),
-    ],
-)
-def test_parse_limit_extracts_flag_and_positionals(argv, expect):
-    got = sh_args.parse_limit(argv, default=5)
-    assert got == expect
-
-
-@pytest.mark.parametrize(
-    "argv",
-    [
-        ["-n"],
-        ["--limit"],
-        ["-n", "0"],
-        ["-n", "-2"],
-        ["--limit=abc"],
-    ],
-)
-def test_not_parse_limit_accepts_invalid_values(argv):
-    with pytest.raises(ValueError):
-        sh_args.parse_limit(argv, default=5)
-
-
 def test_run_search_returns_all_results_unlimited(monkeypatch, capsys):
     seen = {}
 
@@ -412,7 +382,7 @@ def test_run_search_returns_all_results_unlimited(monkeypatch, capsys):
 
 
 def test_run_search_missing_index_renders_error_panel(monkeypatch, capsys):
-    def missing_search(query, source=None, catalogue=None, limit=5):
+    def missing_search(query, source=None, catalogue=None, limit=None):
         raise FileNotFoundError("search_index.db")
 
     monkeypatch.setattr(discovery.services, "search", missing_search)
@@ -420,6 +390,51 @@ def test_run_search_missing_index_renders_error_panel(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert got == 1
     assert "shelley-build-index" in out
+
+
+@pytest.mark.parametrize(
+    ("emb_installed", "expect_fragment"),
+    [
+        (False, "shelley[embeddings]"),
+        (True, "falling back to lexical-only search"),
+    ],
+)
+def test_run_search_shows_lexical_mode_and_warning(
+    emb_installed, expect_fragment, monkeypatch, capsys
+):
+    monkeypatch.setattr(
+        discovery.services,
+        "search",
+        lambda query, source=None, catalogue=None, limit=None: [
+            ("gatk4", "Genome Analysis Toolkit")
+        ],
+    )
+    monkeypatch.setattr(discovery.services, "last_search_mode", lambda: "lexical")
+    monkeypatch.setattr(discovery, "embeddings_available", lambda: emb_installed)
+
+    got = discovery.run_search(["variant", "calling"])
+    out = capsys.readouterr().out
+    assert got == 0
+    assert "Mode: lexical" in out
+    assert expect_fragment in out
+
+
+def test_not_run_search_warns_in_hybrid_mode(monkeypatch, capsys):
+    monkeypatch.setattr(
+        discovery.services,
+        "search",
+        lambda query, source=None, catalogue=None, limit=None: [
+            ("gatk4", "Genome Analysis Toolkit")
+        ],
+    )
+    monkeypatch.setattr(discovery.services, "last_search_mode", lambda: "hybrid")
+    monkeypatch.setattr(discovery, "embeddings_available", lambda: True)
+
+    got = discovery.run_search(["variant", "calling"])
+    out = capsys.readouterr().out
+    assert got == 0
+    assert "Mode: hybrid" in out
+    assert "lexical-only" not in out
 
 
 # ------------------------------------------------------------------ SQLite services
@@ -518,6 +533,14 @@ def test_search_custom_catalogue_filters_index_hits(index, tmp_path):
     got = [cid for cid, _ in services.search("alignment", index, cat)]
     expect = ["samtools"]
     assert got == expect
+
+
+def test_search_accepts_hybrid_engine(index):
+    engine = HybridSearchEngine(lexical=index)
+    got = [cid for cid, _ in services.search("alignment", engine)]
+    expect = ["star", "samtools"]
+    assert got == expect
+    assert services.last_search_mode() == "lexical"
 
 
 def test_not_search_mutates_metadata_source_entries(catalogue):

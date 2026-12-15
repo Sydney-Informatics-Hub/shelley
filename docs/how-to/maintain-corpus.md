@@ -5,9 +5,7 @@ Steps for keeping the bundled data files up to date. For the rationale behind wh
 ## Automated monthly refresh
 
 [`.github/workflows/refresh-data.yml`](../../.github/workflows/refresh-data.yml)
-regenerates `toolfinder_meta.yaml`, `rsec_meta.json.gz` and
-`galaxy_singularity_cache.json.gz` on the 1st of each month, and opens a PR into
-`dev` if any of them changed. `guts_db/` is not included; refresh it
+regenerates `rsec_meta.json.gz` and `galaxy_singularity_cache.json.gz` on the 1st and 15th of each month, rebuilds `search_index.db` whenever upstream data changed, and opens a PR into `dev`. `guts_db/` is not included; refresh it
 [manually](#refresh-a-guts-base-image-manifest).
 
 The workflow checks out `dev` and runs the same commands as the manual steps below.
@@ -95,10 +93,25 @@ git commit -m "DEV: Regenerate rsec_meta.json.gz from RSEC content"
 Check how well-populated each metadata field is across both corpora (reads committed artifacts, no network required):
 
 ```bash
-uv run python shelley/scripts/assess_coverage.py           # both sources
+uv run python shelley/scripts/assess_coverage.py           # all sources
 uv run python shelley/scripts/assess_coverage.py rsec
 uv run python shelley/scripts/assess_coverage.py toolfinder
+uv run python shelley/scripts/assess_coverage.py index
 ```
+
+## Regenerate `search_index.db`
+
+`shelley/data/search_index.db` is built locally from `rsec_meta.json.gz` and `galaxy_singularity_cache.json.gz`. Rebuild it after regenerating either upstream cache:
+
+```bash
+# Lexical-only index (no network required; embeddings are NULL unless shelley[embeddings] is installed):
+uv run shelley-build-index
+
+# Full index with precomputed BAAI/bge-small-en-v1.5 vectors (uses cached ONNX weights or downloads them on first run):
+uv run --extra embeddings shelley-build-index --require-embeddings
+```
+
+In `.github/workflows/refresh-data.yml`, `search_index.db` is rebuilt with `--require-embeddings` only when `compare_data.py` reports `changed=true` on `rsec_meta.json.gz` or `galaxy_singularity_cache.json.gz`, avoiding unnecessary binary SQLite diffs.
 
 ## Check per-tool field coverage for regression tools
 

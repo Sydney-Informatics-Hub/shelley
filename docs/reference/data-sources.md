@@ -128,24 +128,26 @@ Top-level structure:
       "edam-operations": ["Read mapping", "Sequence alignment"],
       "edam-topics": ["Genomics", "Mapping"],
       "edam-inputs": ["Nucleic acid sequence", "FASTQ"],
-      "edam-outputs": ["Sequence alignment map", "SAM"]
+      "edam-outputs": ["Sequence alignment map", "SAM"],
+      "citation_count": 12345
     }
   ]
 }
 ```
 
-Field coverage across 34,130 entries (RSEC commit `7ac28185`):
+Field coverage across 35,552 RSEC entries (measured 2026-12-11, source commit `7da1d60a`):
 
-| Field | Searched? | Coverage |
-|---|---|---|
-| `name` | Yes | 100 % |
-| `description` | Yes | 100 % |
-| `edam-operations` | Yes | 91.6 % |
-| `edam-topics` | Yes | 95.0 % |
-| `homepage` | No | 100 % |
-| `license` | No | 45.1 % |
-| `edam-inputs` | No | 11.7 % |
-| `edam-outputs` | No | 9.7 % |
+| Field | Coverage | Searched? | Notes |
+|---|---|---|---|
+| `name` | 100 % | Yes | Tool display name |
+| `description` | 100 % | Yes | Free-text summary |
+| `edam-operations` | 90.8 % | Yes | Controlled vocab for operations |
+| `edam-topics` | 94.5 % | Yes | Controlled vocab for scientific domain |
+| `citation_count` | 44.1 % | Ranking | Deduplicated Europe PMC citations for tie-breaking |
+| `homepage` | 100 % | No | Project homepage URL |
+| `license` | 45.3 % | No | SPDX license identifier |
+| `edam-inputs` | 11.8 % | No | Shown by `find` |
+| `edam-outputs` | 9.9 % | No | Shown by `find` |
 
 ```bash
 # From committed artifact (no network):
@@ -200,6 +202,7 @@ Top-level structure:
   "generated_at": "2026-01-28T03:40:51.706534+00:00",
   "cvmfs_root": "/cvmfs/singularity.galaxyproject.org/all",
   "entry_count": 118594,
+  "tool_names": ["abricate", "abyss", "..."],
   "entries": [
     {
       "entry_name": "fastqc:0.12.1--hdfd78af_0",
@@ -213,7 +216,38 @@ Top-level structure:
 }
 ```
 
-`tool_name` is the join key with metadata. Tags follow the Bioconda convention: `<version>--<build_string>`.
+`tool_name` is the join key with metadata. Tags follow the Bioconda convention: `<version>--<build_string>`. `tool_names` lists unique tagged container names so `GalaxyCatalogue.tool_ids()` can answer without materialising every `Build`/`Tag` object.
+
+---
+
+## `search_index.db`
+
+Pre-built read-only SQLite database generated locally from `rsec_meta.json.gz` and `galaxy_singularity_cache.json.gz` via `shelley-build-index`.
+
+Tables:
+- `index_meta (key TEXT PRIMARY KEY, value TEXT)`: provenance and versioning (`schema_version`, `generated_at`, `rsec_source_commit`, `galaxy_generated_at`, `tool_count`, `embedding_model`, `embedding_dim`).
+- `tools`: joined CVMFS + RSEC records (`cvmfs_id`, `biotools_id`, `name`, `name_lower`, `description`, `homepage`, `license`, `edam_operations`, `edam_topics`, `edam_inputs`, `edam_outputs`, `version_count` of distinct release tags, `citation_count`, `latest_mtime`, `embedding`).
+- `tools_fts`: external-content FTS5 virtual table (`tokenize='porter unicode61'`) indexing `name`, `cvmfs_id`, `edam_operations`, `edam_topics`, and `description`.
+
+To inspect the database with the `sqlite3` command-line shell:
+
+```bash
+sqlite3 -readonly shelley/data/search_index.db
+```
+
+```sql
+.tables                              -- list tables (tools_fts_* are FTS5 internals)
+.schema tools                        -- show a table's columns
+SELECT key, value FROM index_meta;   -- provenance and versions
+SELECT cvmfs_id, citation_count, version_count FROM tools LIMIT 5;
+```
+
+Ranking signals across the 2,968 tools in `search_index.db` (built 2026-12-11; CVMFS snapshot 2026-07-21):
+
+| Signal | Source | Tools with a value | Notes |
+|---|---|---|---|
+| `citation_count` | RSEC (Europe PMC) | 946 (31.9 %) | Lower than the RSEC figure above because many CVMFS tools have no matching bio.tools entry with citations |
+| `version_count` | `galaxy_singularity_cache.json.gz` | 2,968 (100 %) | Distinct release tags per tool; maximum 121 |
 
 ---
 

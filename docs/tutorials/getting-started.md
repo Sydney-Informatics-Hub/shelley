@@ -47,9 +47,9 @@ shelley search "variant calling"
 shelley search "de novo assembly"
 ```
 
-Each result shows why it matched. Shorter technical phrases work better than full sentences.
+`search` lists every matching tool, with the most relevant results first. Each result shows the tool's name, which you can pass straight to `shelley find` or `shelley build`, and a short description.
 
-> **Note:** Search is under active development. Results are currently alphabetical — relevance ranking is coming.
+For tips on writing queries, see [Find and search](../how-to/find-and-search.md). To learn how results are ranked, see [Search design](../explanation/search-design.md).
 
 ## Step 3 — Check available versions
 

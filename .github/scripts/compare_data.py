@@ -23,8 +23,10 @@ from __future__ import annotations
 import gzip
 import json
 import os
+import sqlite3
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 
@@ -47,6 +49,20 @@ def normalise(raw: bytes, path: str) -> object:
 
 
 def entry_count(raw: bytes, path: str) -> str:
+    if path.endswith(".db"):
+        fd, tmp_name = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        tmp_path = Path(tmp_name)
+        try:
+            tmp_path.write_bytes(raw)
+            conn = sqlite3.connect(tmp_path)
+            try:
+                count = conn.execute("SELECT COUNT(*) FROM tools").fetchone()[0]
+            finally:
+                conn.close()
+            return f"{int(count):,}"
+        finally:
+            tmp_path.unlink(missing_ok=True)
     if not path.endswith(".json.gz"):
         return "—"
     return f"{json.loads(gzip.decompress(raw)).get('entry_count', '?'):,}"
