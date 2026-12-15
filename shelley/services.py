@@ -251,9 +251,11 @@ def search(
     query: str,
     source: MetadataSource | SqliteSearchIndex | HybridSearchEngine | None = None,
     catalogue: GalaxyCatalogue | None = None,
-    limit: int | None = 5,
+    limit: int | None = None,
 ) -> list[tuple[str, str]]:
-    """(name, description) of the top ``limit`` tools matching ``query``.
+    """(name, description) of tools matching ``query``, best first.
+
+    All matches are returned unless ``limit`` is given.
 
     The default path ranks with the pre-built SQLite index (upgrading to Hybrid
     RRF when ``shelley[embeddings]`` is installed) and returns installable
