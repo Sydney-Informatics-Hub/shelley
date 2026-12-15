@@ -21,7 +21,6 @@ from shelley.search.sqlite_source import SqliteSearchIndex
 from shelley.tags import Tag
 from shelley.tools.lmod import Lmod
 from shelley.tools.shpc import ShpcFailed
-from shelley.utils import args as sh_args
 from shelley.utils import globals as gl
 
 from .conftest import MULLED, golden_entries
