@@ -30,6 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `dev` extra).
 - Upgrade Python dependencies: `pyyaml` 6.0.4, `packaging` 26.4, `pytest` 9.2.0,
   `pytest-asyncio` 1.5.0, `ruff` 0.17.6, `mypy` 2.4.1.
+- Security: upgrade `msgpack` to 1.2.4 and `platformdirs` to 4.14.0 (indirect
+  dependencies, flagged by Wiz).
 - Upgrade GitHub Actions: `astral-sh/setup-uv` 10.4.0,
   `cvmfs-contrib/github-action-cvmfs` 5.7.
 
