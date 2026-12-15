@@ -396,35 +396,19 @@ def test_not_parse_limit_accepts_invalid_values(argv):
         sh_args.parse_limit(argv, default=5)
 
 
-@pytest.mark.parametrize(
-    ("argv", "expect_query", "expect_limit"),
-    [
-        (["variant", "calling"], "variant calling", 5),
-        (["variant", "calling", "-n", "10"], "variant calling", 10),
-    ],
-)
-def test_run_search_passes_limit_and_renders_results(
-    argv, expect_query, expect_limit, monkeypatch, capsys
-):
+def test_run_search_returns_all_results_unlimited(monkeypatch, capsys):
     seen = {}
 
-    def fake_search(query, source=None, catalogue=None, limit=5):
+    def fake_search(query, source=None, catalogue=None, limit=None):
         seen.update(query=query, limit=limit)
         return [("gatk4", "Genome Analysis Toolkit")]
 
     monkeypatch.setattr(discovery.services, "search", fake_search)
-    got = discovery.run_search(argv)
+    got = discovery.run_search(["variant", "calling"])
     out = capsys.readouterr().out
     assert got == 0
-    assert seen == {"query": expect_query, "limit": expect_limit}
+    assert seen == {"query": "variant calling", "limit": None}
     assert "gatk4" in out
-
-
-def test_not_run_search_accepts_invalid_limit(capsys):
-    got = discovery.run_search(["-n", "0", "qc"])
-    out = capsys.readouterr().out
-    assert got == 1
-    assert "Usage" in out
 
 
 def test_run_search_missing_index_renders_error_panel(monkeypatch, capsys):

@@ -19,7 +19,7 @@ from ..galaxy.exposer import ShpcExposer
 from ..results import FindResult, TagState
 from ..search.rsec import RsecSource
 from ..tools.lmod import Lmod
-from ..utils.args import parse_force_flag, parse_limit, parse_verbose
+from ..utils.args import parse_force_flag, parse_verbose
 from ..utils.render import paginate, print_find_hint, render_tool_table
 from ..utils.style import ShelleyStyle, console, print_info, print_warning
 
@@ -168,20 +168,15 @@ def _table(title: str) -> Table:
 
 # ------------------------------------------------------------------ search
 def run_search(argv: list[str]) -> int:
-    try:
-        limit, positional = parse_limit(argv, default=5)
-    except ValueError as exc:
-        print_warning(str(exc))
-        print_info("Usage: [command]shelley search <description> [-n N][/command]")
-        return 1
+    positional = list(argv)
     if not positional:
         print_warning("Missing search terms")
-        print_info("Usage: [command]shelley search <description> [-n N][/command]")
+        print_info("Usage: [command]shelley search <description>[/command]")
         return 1
     query = " ".join(positional)
     with ShelleyStyle.create_status(f"Searching for: {query}"):
         try:
-            results = services.search(query, limit=limit)
+            results = services.search(query)
         except FileNotFoundError:
             console.print(
                 ShelleyStyle.create_error_panel(
