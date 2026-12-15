@@ -1,80 +1,14 @@
-# How to set up your development environment
+# Maintainer guide
 
-## First-time setup
+This page is for the people who review and merge pull requests, look after
+dependencies, and publish releases. If you want to contribute a change to
+shelley, start with [How to set up your development environment](developer-setup.md)
+instead. You do not need anything on this page to contribute.
 
-The project uses [uv](https://github.com/astral-sh/uv) for dependency management.
+## Test coverage in CI
 
-Development is generally done on BioShell, so install `uv` system-wide into `/opt/uv` if it
-is not already present. See [Install `uv`](install.md#install-uv-system-wide) in
-the install guide.
-
-```bash
-# 1. Clone the repository
-git clone https://github.com/Sydney-Informatics-Hub/shelley.git
-cd shelley
-
-# 2. Install shelley and dev dependencies
-uv sync --extra dev
-
-# 3. Load required modules
-module load singularity shpc
-
-# 4. Verify
-uv run shelley --help
-uv run pytest --collect-only   # confirm pytest is installed; do not run yet
-```
-
-> **No venv activation needed.** `uv sync` creates a managed `.venv` automatically. Run all commands through `uv run` — you never need to activate the environment manually.
-
-> **Why `uv` and not plain `pip`?** See [../explanation/install-design.md](../explanation/install-design.md).
-
-## Keeping the environment up to date
-
-After pulling changes that modify `pyproject.toml`:
-
-```bash
-uv sync --extra dev
-```
-
-## Running tests
-
-The test suite has two groups:
-
-| Group | What it tests | Mark | Runs in CI? |
-|---|---|---|---|
-| General unit tests | Registry lookups, shpc install logic, CLI rendering, interactive mode | *(none)* | Yes |
-| CVMFS tests | Version resolution against real container files | `cvmfs` | No (skipped) |
-
-### CI (GitHub Actions)
-
-Every push to a pull request runs general unit tests automatically using `uv run pytest`. CVMFS tests are skipped — the CVMFS filesystem is not available in GitHub Actions.
-
-A separate `lint` job runs ruff on every pull request — see [Linting and formatting](#linting-and-formatting).
-
-Every test job also measures coverage — see [Test coverage](#test-coverage).
-
-### Running locally (BioShell)
-
-Run from inside a BioShell session where `/cvmfs/singularity.galaxyproject.org/all` is mounted — `cvmfs`-marked tests enable automatically when the path exists:
-
-```bash
-uv run pytest                              # all tests
-uv run pytest -v --tb=short               # verbose with short tracebacks
-uv run pytest tests/build_core/test_build_cli.py # single file
-uv run pytest -m "not network"            # exclude network tests when offline
-```
-
-### Test coverage
-
-Test coverage reports which parts of the codebase that are, or are not, 
-accounted for by unit tests. [pytest-cov](https://pytest-cov.readthedocs.io/) ships in the `dev` extra. Coverage is
-off by default; add `--cov` to measure it:
-
-```bash
-uv run pytest --cov                        # table of files below 100 %, with missing lines
-uv run pytest --cov --cov-report=html      # browsable report in htmlcov/index.html
-uv run pytest --cov -m "not cvmfs"         # match what CI measures
-```
+How to measure coverage locally is covered in
+[developer-setup.md](developer-setup.md#test-coverage-optional).
 
 Configuration lives under `[tool.coverage.*]` in
 [`pyproject.toml`](../../pyproject.toml). Coverage measures the `shelley` package
@@ -89,34 +23,7 @@ though it is tested on BioShell.
 Coverage is reported but not enforced. A PR that lowers it does not fail. Use the
 report to spot untested code in the files a PR changes.
 
-## Linting and formatting
-
-Linting and formatting keep the codebase consistent and tidy across all contributors, and help catch bugs early. In the long run, it will help focus code reviews on functional changes.
-
-The project uses [ruff](https://docs.astral.sh/ruff/) for both linting and formatting.
-It ships in the `dev` extra, so `uv sync --extra dev` installs it.
-
-```bash
-uv run ruff check .            # lint
-uv run ruff check --fix .      # lint and apply safe autofixes
-uv run ruff format .           # format in place
-uv run ruff format --check .   # report unformatted files without changing them
-```
-
-CI runs `ruff check` and `ruff format --check` on every pull request and fails if
-either reports anything, so **run `uv run ruff check --fix . && uv run ruff format .`
-before pushing.**
-
-Configuration lives under `[tool.ruff]` in [`pyproject.toml`](../../pyproject.toml).
-The rule set is pinned explicitly (`select`) rather than relying on ruff's defaults,
-which change between releases; ruff itself is bounded to one minor version for the
-same reason. Line length (`E501`) is not linted — `ruff format` handles it.
-
-For editor integration, the
-[Ruff VS Code extension](https://marketplace.visualstudio.com/items?itemName=charliermarsh.ruff)
-picks up the `pyproject.toml` configuration automatically.
-
-### Ignoring bulk changes in `git blame`
+## Ignoring bulk changes in `git blame`
 
 [`.git-blame-ignore-revs`](../../.git-blame-ignore-revs) lists commits that `git blame`
 should skip, so lines keep pointing at the commit that last changed their meaning

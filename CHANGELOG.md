@@ -5,6 +5,36 @@ All notable changes to shelley are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-15
+
+### Added
+
+- `shelley build <tool> -i` (`--interactive`) opens an alias picker before building,
+  to choose which of the tool's commands become module aliases and to rename them.
+  It needs an interactive terminal and is not supported for a tools file.
+- In the alias picker, the aliases registered for the tool in shpc are ticked by
+  default.
+- Rebuilding a module with `-i` ticks the aliases saved in the existing module,
+  matched by command. Saved aliases the tool no longer provides are kept.
+- Developer guide (`docs/how-to/developers.md`), separate from the maintainer guide.
+- An agent skill for writing tests, and tests for known build edge cases and the
+  alias picker.
+
+### Changed
+
+- Colours and Rich markup are standardised across shelley's output, and colours were
+  remapped for visibility, following a new UI style guide.
+- `docs/how-to/developer-setup.md` refactored into `docs/how-to/maintainers.md` and
+  `docs/how-to/developers.md` to make clear what tasks should be done by contributors.
+- New dependency: `textual` (adds `textual-dev` and `pytest-textual-snapshot` to the
+  `dev` extra).
+- Upgrade Python dependencies: `pyyaml` 6.0.4, `packaging` 26.4, `pytest` 9.2.0,
+  `pytest-asyncio` 1.5.0, `ruff` 0.17.6, `mypy` 2.4.1.
+- Security: upgrade `msgpack` to 1.2.4 and `platformdirs` to 4.14.0 (indirect
+  dependencies, flagged by Wiz).
+- Upgrade GitHub Actions: `astral-sh/setup-uv` 10.4.0,
+  `cvmfs-contrib/github-action-cvmfs` 5.7.
+
 ## [0.5.0] - 2026-10-15
 
 ### Changed
@@ -203,6 +233,8 @@ First tagged release.
 - Installation guide covering system-wide (`uv tool install` into `/opt`),
   per-user, and `uvx` (experimental) paths.
 
+[Unreleased]: https://github.com/Sydney-Informatics-Hub/shelley/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/Sydney-Informatics-Hub/shelley/releases/tag/v0.6.0
 [0.5.0]: https://github.com/Sydney-Informatics-Hub/shelley/releases/tag/v0.5.0
 [0.4.0]: https://github.com/Sydney-Informatics-Hub/shelley/releases/tag/v0.4.0
 [0.3.0]: https://github.com/Sydney-Informatics-Hub/shelley/releases/tag/v0.3.0

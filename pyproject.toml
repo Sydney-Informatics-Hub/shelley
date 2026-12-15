@@ -31,6 +31,7 @@ dependencies = [
     "rich>=13.0",
     "packaging>=21",
     "container-guts",
+    "textual>=8.2.8",
 ]
 
 [project.optional-dependencies]
@@ -39,8 +40,9 @@ dev = [
     "pytest-asyncio",
     "pytest-cov",
     "pytest-timeout",
-    "ruff>=0.16,<0.17",
+    "ruff>=0.16,<0.18",
     "mypy",
+    "textual-dev>=1.8.0",
 ]
 
 [project.scripts]
@@ -54,6 +56,11 @@ Documentation = "https://github.com/Sydney-Informatics-Hub/shelley/tree/main/doc
 "Bug Reports" = "https://github.com/Sydney-Informatics-Hub/shelley/issues"
 Source = "https://github.com/Sydney-Informatics-Hub/shelley"
 Changelog = "https://github.com/Sydney-Informatics-Hub/shelley/blob/main/CHANGELOG.md"
+
+[tool.uv]
+# Vulnerabilities flagged by Wiz (2026-Dec). Indirect dependencies so applies to uv.lock only,
+# not to end-user `uv tool install`.
+constraint-dependencies = ["msgpack>=1.2.4", "platformdirs>=4.14.0"]
 
 [tool.uv.sources]
 container-guts = { git = "https://github.com/Sydney-Informatics-Hub/guts.git", branch = "singularity" }
