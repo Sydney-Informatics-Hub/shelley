@@ -41,9 +41,8 @@ To install or update shelley manually:
 # Find a specific tool
 shelley find fastqc
 
-# Search by function (top 5 ranked results by default)
+# Search tools by keywords or function 
 shelley search "quality control"
-shelley search "variant calling" -n 10
 
 # List all available versions
 shelley find samtools -v

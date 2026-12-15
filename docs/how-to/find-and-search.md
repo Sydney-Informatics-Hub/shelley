@@ -42,30 +42,24 @@ Use `search` when you know what you want to do but not which tool does it.
 
 ```bash
 shelley search "quality control"
-shelley search "variant calling" -n 10
+shelley search "variant calling"
 shelley search "genome assembly"
-shelley search "adapter trimming" --limit 20
+shelley search "adapter trimming"
 ```
 
-**Returns:** The top 5 ranked CVMFS-available tools by default (adjust with `-n N` / `--limit N`), using the installable `cvmfs_id` (e.g. `gatk`, `scanpy`, `bioconductor-singler`, `salmon`) so every result works directly in `shelley find <id>` and `shelley build <id>`.
+**Returns:** All matching CVMFS-available tools, ranked best first and paginated, using the installable `cvmfs_id` (e.g. `gatk`, `scanpy`, `bioconductor-singler`, `salmon`) so every result works directly in `shelley find <id>` and `shelley build <id>`.
 
 ### Tips for better results
 
-`shelley search` runs in **hybrid mode** when `shelley[embeddings]` is installed (combining coordination-weighted FTS5 BM25 with semantic embeddings via Reciprocal Rank Fusion, plus Europe PMC citation and CVMFS release version boosts) and automatically falls back to **lexical-only mode** (FTS5 BM25 + citation/version boosts, with a warning) on standard installs. The active mode (`Mode: hybrid` or `Mode: lexical`) is shown below the results table.
+- **Use specific task terms.** Adding keywords narrows and sharpens the results: `"bacterial genome assembly"` works better than `"assembly"`.
+- **Plain-English questions need the embeddings extra.** With `shelley[embeddings]` installed, queries like `"check if my fastq data is good"` also work. Without it, stick to short technical phrases such as `"variant calling"` or `"scrnaseq clustering"`. The line under the results shows which mode ran (`Mode: hybrid` or `Mode: lexical`).
+- **Tools that match every term rank first.** For `"genomics quality"`, `multiqc` and `quast` outrank tools that only match `"quality"`.
 
-In both modes, **adding specific keywords narrows and sharpens the top results** rather than expanding them. Concise domain terms work best in lexical-only mode, while hybrid mode (`shelley[embeddings]`) also handles conversational natural-language queries:
-
-| Lexical-only (prefer specific terms) | Hybrid (`shelley[embeddings]`) also handles |
-|---|---|
-| `"genomics quality"` | `"check if my fastq data is good"` |
-| `"variant calling"` | `"tool that finds where mutations are"` |
-| `"bacterial genome assembly"` | `"assembling a bacterial genome from scratch"` |
-| `"scrnaseq clustering"` | `"cluster and annotate single-cell rnaseq"` |
+> **Caution:** Search results are suggestions, not recommendations. Ranking relies on tool metadata, which is incomplete for some tools, and a lower-ranked tool may suit your data better. Before choosing a tool, read its documentation and check that it fits your use case.
 
 ### Notes
 
-- **Multi-concept queries rank higher:** tools matching all query concepts outrank tools matching only one (e.g. `"genomics quality"` ranks `multiqc` and `quast` above tools matching only `"quality"`).
 - **Deterministic ranking:** identical queries always return the same tools in the same order.
 - **Metadata is incomplete for some tools.** If `find` returns no description, check the tool's homepage directly or try `search` with related terms.
 
-For the design rationale, see [docs/explanation/search-design.md](../explanation/search-design.md).
+To learn how search modes and ranking work, see [Search design](../explanation/search-design.md).

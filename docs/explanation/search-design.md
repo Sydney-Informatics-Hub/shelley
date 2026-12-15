@@ -34,7 +34,7 @@ Why search is designed the way it is. For field schemas and coverage numbers, se
 
    - **Hybrid candidate stage (`apply_popularity=False`, called by `HybridSearchEngine`):** omits the additive popularity terms (`(m/M)^1.6 * bm25_norm`) so citations and version counts are not double-counted when RRF applies the adoption boost.
 
-   `version_count` counts distinct release versions per CVMFS tool (`Tag.is_release` only, excluding non-release tags such as `latest`, `broken`, and `date.*`). Results are sorted deterministically by `(-round(score, 6), cvmfs_id)` and truncated to top `5` by default (`-n N` / `--limit N`).
+   `version_count` counts distinct release versions per CVMFS tool (`Tag.is_release` only, excluding non-release tags such as `latest`, `broken`, and `date.*`). Results are sorted deterministically by `(-round(score, 6), cvmfs_id)`. All matches are returned and the CLI paginates them in pages of 10.
 
 ## Optional semantic search (`shelley[embeddings]` — Hybrid RRF)
 

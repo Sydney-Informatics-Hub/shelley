@@ -213,7 +213,7 @@ class SqliteSearchIndex:
     def search(
         self,
         query: str,
-        limit: int | None = 5,
+        limit: int | None = None,
         *,
         apply_popularity: bool = True,
         config: LexicalConfig | None = None,

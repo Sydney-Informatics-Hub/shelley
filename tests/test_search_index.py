@@ -1049,7 +1049,7 @@ def test_hybrid_search_does_not_apply_popularity_in_lexical_stage(
 
     def recording_search(
         query: str,
-        limit: int | None = 5,
+        limit: int | None = None,
         *,
         apply_popularity: bool = True,
     ) -> list[sh_sqlite.SearchHit]:

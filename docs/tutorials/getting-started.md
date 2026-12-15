@@ -47,7 +47,9 @@ shelley search "variant calling"
 shelley search "de novo assembly"
 ```
 
-`search` returns the top 5 ranked CVMFS-available tools by default (pass `-n N` / `--limit N` for more), displaying each tool's installable name, description, and active search mode (`Mode: hybrid` when `shelley[embeddings]` is installed, or `Mode: lexical` otherwise). Shorter technical phrases work best in lexical-only mode, while hybrid mode also handles natural-language queries.
+`search` lists every matching tool, with the most relevant results first. Each result shows the tool's name, which you can pass straight to `shelley find` or `shelley build`, and a short description.
+
+For tips on writing queries, see [Find and search](../how-to/find-and-search.md). To learn how results are ranked, see [Search design](../explanation/search-design.md).
 
 ## Step 3 — Check available versions
 

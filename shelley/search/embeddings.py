@@ -429,7 +429,7 @@ class HybridSearchEngine:
     def search(
         self,
         query: str,
-        limit: int | None = 5,
+        limit: int | None = None,
         *,
         config: HybridConfig | None = None,
     ) -> list[SearchHit]:
