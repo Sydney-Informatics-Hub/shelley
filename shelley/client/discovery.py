@@ -168,24 +168,24 @@ def _table(title: str) -> Table:
 
 # ------------------------------------------------------------------ search
 def run_search(argv: list[str]) -> int:
-    if not argv:
+    positional = list(argv)
+    if not positional:
         print_warning("Missing search terms")
         print_info("Usage: [command]shelley search <description>[/command]")
         return 1
-    query = " ".join(argv)
+    query = " ".join(positional)
     with ShelleyStyle.create_status(f"Searching for: {query}"):
         try:
-            source = RsecSource().load()
+            results = services.search(query)
         except FileNotFoundError:
             console.print(
                 ShelleyStyle.create_error_panel(
                     "Corpus Not Found",
-                    "rsec_meta.json.gz is missing.",
-                    "Run: shelley-build-rsec",
+                    "search_index.db is missing.",
+                    "Run: shelley-build-index",
                 )
             )
             return 1
-        results = services.search(query, source, GalaxyCatalogue())
     if not results:
         console.print(
             ShelleyStyle.create_error_panel(

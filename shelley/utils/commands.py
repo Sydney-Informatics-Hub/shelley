@@ -14,7 +14,7 @@ CORE_COMMANDS = [
     },
     {
         "command": "search <description>",
-        "description": "Search for tools by function",
+        "description": "Search for tools by keywords or function.",
         "example": "search quality control",
     },
     {

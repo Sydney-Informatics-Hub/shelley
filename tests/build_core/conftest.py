@@ -104,6 +104,7 @@ def galaxy_snapshot(tmp_path: Path) -> Callable[[Iterable[tuple[str, str]]], Pat
                     "cvmfs_root": "test",
                     "entry_count": len(rows),
                     "entries": rows,
+                    "tool_names": sorted({r["tool_name"] for r in rows if r["tag"]}),
                 },
                 f,
             )
