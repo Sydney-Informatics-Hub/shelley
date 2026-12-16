@@ -387,21 +387,23 @@ def test_bundled_hybrid_search_returns_deterministic_hits(query: str) -> None:
         engine.close()
 
 
-def test_not_bundled_hybrid_search_returns_hits_below_similarity_floor() -> None:
+@pytest.mark.parametrize(
+    "query",
+    ["asdyfkjwcbyubagk", "zzznonexistentgibberishxyz"],
+)
+def test_not_bundled_hybrid_search_returns_hits_below_similarity_floor(
+    query: str,
+) -> None:
     if not sh_embeddings.embeddings_available():
         pytest.skip("shelley[embeddings] not installed")
     if not sh_sqlite.DEFAULT_DB_PATH.is_file():
         pytest.skip("search_index.db not built")
 
-    cfg = sh_embeddings.HybridConfig(min_similarity=0.80)
     engine = sh_embeddings.HybridSearchEngine()
     try:
         if not engine._load_vectors():
             pytest.skip("search_index.db has no precomputed embeddings")
-        got = [
-            h.cvmfs_id
-            for h in engine.search("zzznonexistentgibberishxyz", limit=5, config=cfg)
-        ]
+        got = [h.cvmfs_id for h in engine.search(query, limit=5)]
         assert engine.last_mode == "hybrid"
         assert got == []
     finally:
