@@ -4,6 +4,9 @@ The same assertions run against a fixture mount (always) and, where marked ``cvm
 against the live Galaxy mount with the bundled snapshot.
 """
 
+import gzip
+import importlib
+import json
 from pathlib import Path
 
 import pytest
@@ -13,6 +16,8 @@ from shelley.galaxy.catalogue import GalaxyCatalogue
 from shelley.tags import Tag
 
 from .conftest import GOLDEN, MULLED, golden_entries
+
+sh_build_galaxy = importlib.import_module("shelley.scripts.build_galaxy_cache")
 
 
 @pytest.fixture
@@ -169,3 +174,89 @@ def test_live_mount_contract():
     tag = cat.resolve("samtools")
     assert cat.verify("samtools", tag).exists()
     assert tag == max(cat.tags("samtools"))
+
+
+def test_write_artifact_excludes_tagless_entries_from_tool_names(tmp_path):
+    entries = [
+        {
+            "entry_name": "samtools:1.21--0",
+            "tool_name": "samtools",
+            "tag": "1.21--0",
+            "path": "/x/samtools:1.21--0",
+            "size_bytes": 1,
+            "mtime": 0.0,
+        },
+        {
+            "entry_name": "STAR:2.7.11b--0",
+            "tool_name": "STAR",
+            "tag": "2.7.11b--0",
+            "path": "/x/STAR:2.7.11b--0",
+            "size_bytes": 1,
+            "mtime": 0.0,
+        },
+        {
+            "entry_name": "bin",
+            "tool_name": "bin",
+            "tag": None,
+            "path": "/x/bin",
+            "size_bytes": 0,
+            "mtime": 0.0,
+        },
+    ]
+    out_path = tmp_path / "galaxy_singularity_cache.json.gz"
+
+    sh_build_galaxy.write_artifact(entries, tmp_path, out_path)
+
+    with gzip.open(out_path, "rt", encoding="utf-8") as f:
+        got = json.load(f)["tool_names"]
+    expect = ["STAR", "samtools"]
+    assert got == expect
+
+
+def test_tool_ids_uses_tool_names_without_building_index(catalogue):
+    got = catalogue.tool_ids()
+
+    assert "_entries" not in catalogue.__dict__
+    assert "bin" not in got
+    assert got == set(catalogue._index)
+
+
+def test_tool_ids_falls_back_to_index_without_tool_names(tmp_path):
+    snap = tmp_path / "galaxy_singularity_cache.json.gz"
+    doc = {
+        "generated_at": "test",
+        "cvmfs_root": "test",
+        "entry_count": 2,
+        "entries": [
+            {
+                "entry_name": "Samtools:1.21--0",
+                "tool_name": "Samtools",
+                "tag": "1.21--0",
+                "path": "/x/Samtools:1.21--0",
+                "size_bytes": 1,
+                "mtime": 0.0,
+            },
+            {
+                "entry_name": "bin",
+                "tool_name": "bin",
+                "tag": None,
+                "path": "/x/bin",
+                "size_bytes": 0,
+                "mtime": 0.0,
+            },
+        ],
+    }
+    with gzip.open(snap, "wt", encoding="utf-8") as f:
+        json.dump(doc, f)
+
+    got = GalaxyCatalogue(snapshot=snap, mount=tmp_path).tool_ids()
+    expect = {"samtools"}
+    assert got == expect
+
+
+def test_real_snapshot_tool_ids_matches_index(tmp_path):
+    cat = GalaxyCatalogue(mount=tmp_path)
+
+    got = cat.tool_ids()
+    assert got == set(cat._index)
+    assert "bin" not in got

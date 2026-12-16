@@ -12,6 +12,7 @@ license = "GPL-3.0-or-later"
 license-files = ["LICENSE"]
 authors = [
     {name = "Frederick Jaya"},
+    {name = "Alvin Wonys"},
     {name = "Mitchell O'Brien"},
     {name = "Georgie Samaha"},
 ]
@@ -35,6 +36,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+embeddings = [
+    "numpy>=1.26",
+    "fastembed>=0.4",
+]
 dev = [
     "pytest>=6.0",
     "pytest-asyncio",
@@ -49,6 +54,7 @@ dev = [
 shelley = "shelley.client.cli:main"
 shelley-build-rsec = "shelley.scripts.build_rsec_meta:main"
 shelley-build-galaxy = "shelley.scripts.build_galaxy_cache:main"
+shelley-build-index = "shelley.scripts.build_search_index:main"
 
 [project.urls]
 Homepage = "https://github.com/Sydney-Informatics-Hub/shelley"
@@ -60,7 +66,7 @@ Changelog = "https://github.com/Sydney-Informatics-Hub/shelley/blob/main/CHANGEL
 [tool.uv]
 # Vulnerabilities flagged by Wiz (2026-Dec). Indirect dependencies so applies to uv.lock only,
 # not to end-user `uv tool install`.
-constraint-dependencies = ["msgpack>=1.2.4", "platformdirs>=4.14.0"]
+constraint-dependencies = ["msgpack>=1.2.4", "platformdirs>=4.14.0", "filelock>=4.3.3", "urllib3>=2.8.1"]
 
 [tool.uv.sources]
 container-guts = { git = "https://github.com/Sydney-Informatics-Hub/guts.git", branch = "singularity" }
@@ -105,3 +111,7 @@ python_version = "3.11"
 warn_return_any = true
 warn_unused_configs = true
 disallow_untyped_defs = true
+
+[[tool.mypy.overrides]]
+module = ["fastembed", "fastembed.*", "numpy", "numpy.*"]
+ignore_missing_imports = true

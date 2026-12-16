@@ -97,8 +97,8 @@ def test_resolve_version_reaches_full_tag(catalogue):
 @pytest.mark.parametrize(
     ("spec", "expect"),
     [
-        ("star", "2.7.11b--h5ca1c30_8"),
-        ("bcftools", "1.24--h487d631_1"),  # moves when the snapshot is refreshed
+        ("star", "2.7.11b--h5814d7d_9"),
+        ("bcftools", "1.25--h118bc1c_1"),  # moves when the snapshot is refreshed
     ],
 )
 def test_resolve_bare_name_is_latest(catalogue, spec, expect):

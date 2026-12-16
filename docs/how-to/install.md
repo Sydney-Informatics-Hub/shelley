@@ -98,6 +98,25 @@ sudo env UV_TOOL_DIR=/opt/uv/tools UV_TOOL_BIN_DIR=/usr/local/bin \
   /opt/uv/uv tool install git+https://github.com/Sydney-Informatics-Hub/shelley@branch_name
 ```
 
+### Optional semantic search (`shelley[embeddings]`)
+
+By default, `shelley search` matches keywords, which works best with short technical phrases such as `"variant calling"`. To also search with plain-English questions such as `"check if my fastq data is good"`, install the optional `embeddings` extra. It adds [`numpy`](https://numpy.org/install/) and the CPU-only [`fastembed`](https://qdrant.github.io/fastembed/#installation) package.
+
+- **System-wide (BioShell VM):**
+
+  ```bash
+  sudo env UV_TOOL_DIR=/opt/uv/tools UV_TOOL_BIN_DIR=/usr/local/bin \
+    /opt/uv/uv tool install "shelley[embeddings] @ git+https://github.com/Sydney-Informatics-Hub/shelley"
+  ```
+
+- **Per-user:**
+
+  ```bash
+  uv tool install "shelley[embeddings] @ git+https://github.com/Sydney-Informatics-Hub/shelley"
+  ```
+
+To learn how the two search modes work, see [Search design](../explanation/search-design.md).
+
 ### Upgrade
 
 The simplest way to upgrade is to run:
@@ -113,6 +132,8 @@ The equivalent manual command for a system-wide BioShell install is:
 ```bash
 sudo env UV_TOOL_DIR=/opt/uv/tools UV_TOOL_BIN_DIR=/usr/local/bin /opt/uv/uv tool upgrade shelley
 ```
+
+`uv` records installed extras in its tool receipt, so `shelley update` (`uv tool upgrade shelley`) automatically preserves whichever option (`shelley` or `shelley[embeddings]`) you installed. You can switch between them at any time by re-running `uv tool install --reinstall ...` with or without `[embeddings]`.
 
 > **Developer note:** `shelley update` will only work if shelley has been installed via `uv`.
 > This will fail if you are working on e.g. a local branch and running `uv run shelley`. 
