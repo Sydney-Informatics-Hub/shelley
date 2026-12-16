@@ -111,15 +111,15 @@ Top-level structure:
 
 ```json
 {
-  "generated_at": "2026-06-02T...",
+  "generated_at": "2026-12-16T...",
   "source": "https://github.com/research-software-ecosystem/content",
   "source_ref": "master",
-  "source_commit": "7ac28185...",
-  "entry_count": 34130,
+  "source_commit": "9c367d2a...",
+  "entry_count": 35580,
   "field_coverage": {
     "name": 100.0, "description": 100.0, "homepage": 100.0,
-    "license": 45.1, "edam-operations": 91.6, "edam-topics": 95.0,
-    "edam-inputs": 11.7, "edam-outputs": 9.7
+    "license": 45.3, "edam-operations": 90.7, "edam-topics": 94.5,
+    "edam-inputs": 11.9, "edam-outputs": 9.9, "citation_count": 44.0
   },
   "entries": [
     {
@@ -135,18 +135,18 @@ Top-level structure:
 }
 ```
 
-Field coverage across 35,552 RSEC entries (measured 2026-12-11, source commit `7da1d60a`):
+Field coverage across 35,580 RSEC entries (measured 2026-12-16, source commit `9c367d2a`):
 
 | Field | Coverage | Searched? | Notes |
 |---|---|---|---|
 | `name` | 100 % | Yes | Tool display name |
 | `description` | 100 % | Yes | Free-text summary |
-| `edam-operations` | 90.8 % | Yes | Controlled vocab for operations |
+| `edam-operations` | 90.7 % | Yes | Controlled vocab for operations |
 | `edam-topics` | 94.5 % | Yes | Controlled vocab for scientific domain |
-| `citation_count` | 44.1 % | Ranking | Deduplicated Europe PMC citations for tie-breaking |
+| `citation_count` | 44.0 % | Ranking | Deduplicated Europe PMC citations for tie-breaking |
 | `homepage` | 100 % | No | Project homepage URL |
 | `license` | 45.3 % | No | SPDX license identifier |
-| `edam-inputs` | 11.8 % | No | Shown by `find` |
+| `edam-inputs` | 11.9 % | No | Shown by `find` |
 | `edam-outputs` | 9.9 % | No | Shown by `find` |
 
 ```bash
@@ -199,9 +199,9 @@ Top-level structure:
 
 ```json
 {
-  "generated_at": "2026-01-28T03:40:51.706534+00:00",
+  "generated_at": "2026-12-16T04:15:59.161930+00:00",
   "cvmfs_root": "/cvmfs/singularity.galaxyproject.org/all",
-  "entry_count": 118594,
+  "entry_count": 129148,
   "tool_names": ["abricate", "abyss", "..."],
   "entries": [
     {
@@ -217,6 +217,8 @@ Top-level structure:
 ```
 
 `tool_name` is the join key with metadata. Tags follow the Bioconda convention: `<version>--<build_string>`. `tool_names` lists unique tagged container names so `GalaxyCatalogue.tool_ids()` can answer without materialising every `Build`/`Tag` object.
+
+The snapshot of 2026-12-16 has 129,148 entries: 129,143 tagged containers across 13,910 tools, and 5 files without a version tag. `entry_count` includes the untagged files; `tool_names` does not.
 
 ---
 
