@@ -65,7 +65,7 @@ Changelog = "https://github.com/Sydney-Informatics-Hub/shelley/blob/main/CHANGEL
 [tool.uv]
 # Vulnerabilities flagged by Wiz (2026-Dec). Indirect dependencies so applies to uv.lock only,
 # not to end-user `uv tool install`.
-constraint-dependencies = ["msgpack>=1.2.4", "platformdirs>=4.14.0", "filelock>=4.3.3"]
+constraint-dependencies = ["msgpack>=1.2.4", "platformdirs>=4.14.0", "filelock>=4.3.3", "urllib3>=2.8.1"]
 
 [tool.uv.sources]
 container-guts = { git = "https://github.com/Sydney-Informatics-Hub/guts.git", branch = "singularity" }
