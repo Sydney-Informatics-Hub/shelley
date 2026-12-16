@@ -5,6 +5,42 @@ All notable changes to shelley are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `shelley search` ranks results best first instead of alphabetically, using a
+  pre-built SQLite full-text index (`search_index.db`). Tools that match every search
+  term rank higher, with boosts for citations and number of released versions.
+- Optional semantic search: install `shelley[embeddings]` to search with plain-English
+  questions such as "check if my fastq data is good". Without it, search matches
+  keywords only and prints a warning. The line under the results shows which mode ran.
+- `shelley-build-index` builds `search_index.db`, and the scheduled data refresh rebuilds
+  it when the upstream data changes.
+- Citation counts from Europe PMC in the RSEC metadata (`rsec_meta.json.gz`).
+- Search benchmark (`shelley/scripts/benchmark_search.py`) to measure and tune ranking,
+  with a how-to guide and a reference page.
+- An agent skill for writing documentation.
+
+### Changed
+
+- Search results show the name to use with `shelley find` and `shelley build`
+  (e.g. `gatk`).
+- Search documentation updated for ranking and the two search modes.
+- Security: set minimum versions python dependencies
+
+### Fixed
+
+- Galaxy files without a version tag are no longer listed as tools.
+
+### Contributors
+
+- First contributions from [@alvin-rw](https://github.com/alvin-rw) :party:. Ranked and semantic search,
+  the search index and the search benchmark
+  ([#83](https://github.com/Sydney-Informatics-Hub/shelley/pull/83),
+  [#84](https://github.com/Sydney-Informatics-Hub/shelley/pull/84),
+  [#85](https://github.com/Sydney-Informatics-Hub/shelley/pull/85))
+
 ## [0.6.0] - 2026-12-15
 
 ### Added

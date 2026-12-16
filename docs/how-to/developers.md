@@ -160,7 +160,7 @@ git pull
 
 ```bash
 git fetch upstream
-git pull upstream/dev
+git pull upstream dev
 ```
 
 If git reports a *merge conflict* (you and someone else changed the same lines),

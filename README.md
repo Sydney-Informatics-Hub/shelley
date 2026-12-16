@@ -106,7 +106,7 @@ shelley/
 
 ## License
 
-Copyright (C) 2026 Frederick Jaya, Mitchell O'Brien, Georgie Samaha.
+Copyright (C) 2026 Frederick Jaya, Alvin Wonys, Mitchell O'Brien, Georgie Samaha.
 
 shelley is free software: you can redistribute it and/or modify it under the
 terms of the GNU General Public License as published by the Free Software

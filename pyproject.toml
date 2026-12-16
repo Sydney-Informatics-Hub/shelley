@@ -12,6 +12,7 @@ license = "GPL-3.0-or-later"
 license-files = ["LICENSE"]
 authors = [
     {name = "Frederick Jaya"},
+    {name = "Alvin Wonys"},
     {name = "Mitchell O'Brien"},
     {name = "Georgie Samaha"},
 ]
