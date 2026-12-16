@@ -7,6 +7,7 @@ commands incur zero import-time overhead and zero ML dependency requirements.
 from __future__ import annotations
 
 import importlib.util
+import json
 import logging
 import math
 import os
@@ -17,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from shelley.search.sqlite_source import (
-    _SELECT_COLUMNS,
+    SELECT_TOOLS_BY_ROWID_SQL,
     LexicalConfig,
     SearchHit,
     SqliteSearchIndex,
@@ -380,11 +381,8 @@ class HybridSearchEngine:
         hits: dict[int, SearchHit] = {}
         for start in range(0, len(rowids), _ROWID_CHUNK_SIZE):
             chunk = rowids[start : start + _ROWID_CHUNK_SIZE]
-            placeholders = ",".join("?" for _ in chunk)
             rows = conn.execute(
-                f"SELECT {_SELECT_COLUMNS} FROM tools t "
-                f"WHERE t.rowid IN ({placeholders})",
-                chunk,
+                SELECT_TOOLS_BY_ROWID_SQL, (json.dumps(chunk),)
             ).fetchall()
             for r in rows:
                 hits[int(r["rowid"])] = _row_to_hit(r)

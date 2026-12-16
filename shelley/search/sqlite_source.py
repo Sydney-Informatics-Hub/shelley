@@ -82,6 +82,32 @@ _SELECT_COLUMNS = """
     t.latest_mtime
 """
 
+# Built only from constants. Runtime values must be bound with ``?``, never
+# interpolated into the SQL text.
+_SEARCH_SQL = (
+    "SELECT "
+    + _SELECT_COLUMNS
+    + """,
+        -bm25(tools_fts, ?, ?, ?, ?, ?) AS raw_bm25
+    FROM tools_fts
+    JOIN tools t ON t.rowid = tools_fts.rowid
+    WHERE tools_fts MATCH ?
+    """
+)
+SELECT_ALL_TOOLS_SQL = "SELECT " + _SELECT_COLUMNS + " FROM tools t ORDER BY t.rowid"
+SELECT_TOOLS_BY_ROWID_SQL = (
+    "SELECT "
+    + _SELECT_COLUMNS
+    + " FROM tools t WHERE t.rowid IN (SELECT value FROM json_each(?))"
+)
+_LOOKUP_SQL: tuple[str, ...] = (
+    "SELECT " + _SELECT_COLUMNS + " FROM tools t WHERE LOWER(t.cvmfs_id) = ? LIMIT 1",
+    "SELECT " + _SELECT_COLUMNS + " FROM tools t WHERE LOWER(t.biotools_id) = ? "
+    "ORDER BY t.citation_count DESC, t.cvmfs_id ASC LIMIT 1",
+    "SELECT " + _SELECT_COLUMNS + " FROM tools t WHERE t.name_lower = ? "
+    "ORDER BY t.citation_count DESC, t.cvmfs_id ASC LIMIT 1",
+)
+
 
 @dataclass(frozen=True)
 class SearchHit:
@@ -235,19 +261,9 @@ class SqliteSearchIndex:
         if not clause_counts:
             return []
 
-        w_sql = ", ".join(f"{float(w)}" for w in cfg.bm25_weights)
+        weights = tuple(float(w) for w in cfg.bm25_weights)
         combined_query = " OR ".join(clauses)
-        rows = conn.execute(
-            f"""
-            SELECT
-                {_SELECT_COLUMNS},
-                -bm25(tools_fts, {w_sql}) AS raw_bm25
-            FROM tools_fts
-            JOIN tools t ON t.rowid = tools_fts.rowid
-            WHERE tools_fts MATCH ?
-            """,
-            (combined_query,),
-        ).fetchall()
+        rows = conn.execute(_SEARCH_SQL, (*weights, combined_query)).fetchall()
 
         if not rows:
             return []
@@ -284,14 +300,7 @@ class SqliteSearchIndex:
             return None
 
         conn = self._connect()
-        queries = (
-            f"SELECT {_SELECT_COLUMNS} FROM tools t WHERE LOWER(t.cvmfs_id) = ? LIMIT 1",
-            f"SELECT {_SELECT_COLUMNS} FROM tools t WHERE LOWER(t.biotools_id) = ? "
-            "ORDER BY t.citation_count DESC, t.cvmfs_id ASC LIMIT 1",
-            f"SELECT {_SELECT_COLUMNS} FROM tools t WHERE t.name_lower = ? "
-            "ORDER BY t.citation_count DESC, t.cvmfs_id ASC LIMIT 1",
-        )
-        for sql in queries:
+        for sql in _LOOKUP_SQL:
             for variant in variants:
                 row = conn.execute(sql, (variant,)).fetchone()
                 if row is not None:

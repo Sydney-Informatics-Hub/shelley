@@ -35,8 +35,8 @@ from shelley.search.embeddings import (
     fuse_rrf,
 )
 from shelley.search.sqlite_source import (
-    _SELECT_COLUMNS,
     DEFAULT_DB_PATH,
+    SELECT_ALL_TOOLS_SQL,
     LexicalConfig,
     SearchHit,
     SqliteSearchIndex,
@@ -285,9 +285,7 @@ class LoadedCorpus:
         self._embed_fn = embed_fn
 
         conn = self.index._connect()
-        rows = conn.execute(
-            f"SELECT {_SELECT_COLUMNS} FROM tools t ORDER BY t.rowid"
-        ).fetchall()
+        rows = conn.execute(SELECT_ALL_TOOLS_SQL).fetchall()
         self.tools_by_rowid: dict[int, ToolRecord] = {}
         self.hits_by_rowid: dict[int, SearchHit] = {}
         self.rowid_by_cvmfs: dict[str, int] = {}
