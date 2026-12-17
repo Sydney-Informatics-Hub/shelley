@@ -31,6 +31,7 @@ from rich.table import Table
 from shelley.search.embeddings import (
     HybridConfig,
     HybridSearchEngine,
+    compute_adoption_boost,
     embeddings_available,
     fuse_rrf,
 )
@@ -44,7 +45,7 @@ from shelley.search.sqlite_source import (
     build_fts_clauses,
     normalise_query,
 )
-from shelley.utils.style import STATUS
+from shelley.utils.style import MORE_ABOVE, MORE_BELOW, STATUS
 
 FailureReason = Literal[
     "PASS",
@@ -155,6 +156,9 @@ class TargetToolDiag:
     semantic_rank: int | None
     semantic_cosine: float | None
     semantic_in_pool: bool
+    base_rrf_rank: int | None
+    base_rrf_score: float | None
+    adoption_boost: float | None
     hybrid_rank: int | None
     hybrid_score: float | None
     failure_reason: FailureReason
@@ -180,10 +184,12 @@ class QueryBenchmarkResult:
     clauses: tuple[str, ...]
     top_lexical: tuple[RankedItem, ...]
     top_semantic: tuple[RankedItem, ...]
+    top_base_rrf: tuple[RankedItem, ...]
     top_hybrid: tuple[RankedItem, ...]
     target_diags: tuple[TargetToolDiag, ...]
     lexical_metrics: ModeMetrics | None
     semantic_metrics: ModeMetrics | None
+    base_rrf_metrics: ModeMetrics | None
     hybrid_metrics: ModeMetrics | None
     lexical_ms: float | None
     semantic_ms: float | None
@@ -551,9 +557,11 @@ def evaluate_query(
     run_semantic = include_semantic and corpus.has_semantic
     run_hybrid = include_lexical and run_semantic
     semantic_ranked: list[RankedItem] = []
+    base_rrf_ranked: list[RankedItem] = []
     hybrid_ranked: list[RankedItem] = []
     semantic_ms: float | None = None
     hybrid_ms: float | None = None
+    hybrid_cfg = params.to_hybrid_config()
 
     if run_semantic:
         t1 = time.perf_counter()
@@ -569,9 +577,14 @@ def evaluate_query(
             corpus, hybrid_lexical_ranked, semantic_ranked, params
         )
         hybrid_ms = (time.perf_counter() - t2) * 1000.0
+        base_params = replace(params, citation_beta=0.0, version_gamma=0.0)
+        base_rrf_ranked = rank_hybrid(
+            corpus, hybrid_lexical_ranked, semantic_ranked, base_params
+        )
 
     lex_map = {item.cvmfs_id: item for item in lexical_ranked}
     sem_map = {item.cvmfs_id: item for item in semantic_ranked}
+    base_rrf_map = {item.cvmfs_id: item for item in base_rrf_ranked}
     hyb_map = {item.cvmfs_id: item for item in hybrid_ranked}
 
     resolved_targets: set[str] = set()
@@ -593,6 +606,9 @@ def evaluate_query(
                     semantic_rank=None,
                     semantic_cosine=None,
                     semantic_in_pool=False,
+                    base_rrf_rank=None,
+                    base_rrf_score=None,
+                    adoption_boost=None,
                     hybrid_rank=None,
                     hybrid_score=None,
                     failure_reason="NOT_IN_INDEX",
@@ -603,10 +619,18 @@ def evaluate_query(
         resolved_targets.add(rec.cvmfs_id)
         lex_item = lex_map.get(rec.cvmfs_id)
         sem_item = sem_map.get(rec.cvmfs_id)
+        base_item = base_rrf_map.get(rec.cvmfs_id)
         hyb_item = hyb_map.get(rec.cvmfs_id)
 
         lex_rank = lex_item.rank if lex_item is not None else None
         sem_rank = sem_item.rank if sem_item is not None else None
+        base_rrf_rank = base_item.rank if base_item is not None else None
+        base_rrf_score = base_item.score if base_item is not None else None
+        adoption_boost = (
+            compute_adoption_boost(rec.citation_count, rec.version_count, hybrid_cfg)
+            if run_hybrid
+            else None
+        )
         hyb_rank = hyb_item.rank if hyb_item is not None else None
 
         lex_in_pool = lex_rank is not None and lex_rank <= params.candidate_pool
@@ -645,6 +669,9 @@ def evaluate_query(
                 semantic_rank=sem_rank,
                 semantic_cosine=sem_item.score if sem_item is not None else None,
                 semantic_in_pool=sem_in_pool,
+                base_rrf_rank=base_rrf_rank,
+                base_rrf_score=base_rrf_score,
+                adoption_boost=adoption_boost,
                 hybrid_rank=hyb_rank,
                 hybrid_score=hyb_item.score if hyb_item is not None else None,
                 failure_reason=reason,
@@ -661,6 +688,11 @@ def evaluate_query(
         if run_semantic
         else None
     )
+    base_rrf_metrics = (
+        compute_metrics(base_rrf_ranked, resolved_targets, top_k)
+        if run_hybrid
+        else None
+    )
     hyb_metrics = (
         compute_metrics(hybrid_ranked, resolved_targets, top_k) if run_hybrid else None
     )
@@ -672,10 +704,12 @@ def evaluate_query(
         clauses=tuple(clauses),
         top_lexical=tuple(lexical_ranked[:top_k]),
         top_semantic=tuple(semantic_ranked[:top_k]),
+        top_base_rrf=tuple(base_rrf_ranked[:top_k]),
         top_hybrid=tuple(hybrid_ranked[:top_k]),
         target_diags=tuple(diags),
         lexical_metrics=lex_metrics,
         semantic_metrics=sem_metrics,
+        base_rrf_metrics=base_rrf_metrics,
         hybrid_metrics=hyb_metrics,
         lexical_ms=lexical_ms,
         semantic_ms=semantic_ms,
@@ -684,7 +718,8 @@ def evaluate_query(
 
 
 def summarize_suite(
-    results: list[QueryBenchmarkResult], mode: Literal["lexical", "semantic", "hybrid"]
+    results: list[QueryBenchmarkResult],
+    mode: Literal["lexical", "semantic", "base_rrf", "hybrid"],
 ) -> SuiteSummary | None:
     """Aggregate mean IR metrics across a suite for one ranking mode."""
     metrics_list: list[tuple[ModeMetrics, int]] = []
@@ -693,6 +728,8 @@ def summarize_suite(
             m: ModeMetrics | None = res.lexical_metrics
         elif mode == "semantic":
             m = res.semantic_metrics
+        elif mode == "base_rrf":
+            m = res.base_rrf_metrics
         else:
             m = res.hybrid_metrics
         if m is None:
@@ -830,6 +867,22 @@ def _fmt_rank(rank: int | None, in_pool: bool) -> str:
     return f"#{rank} {mark}"
 
 
+def _fmt_adoption(
+    boost: float | None, base_rank: int | None, hybrid_rank: int | None
+) -> str:
+    if boost is None:
+        return "—"
+    mult = f"{boost:.2f}×"
+    if base_rank is None or hybrid_rank is None:
+        return mult
+    delta = base_rank - hybrid_rank
+    if delta > 0:
+        return f"{mult} [green]{MORE_ABOVE}{delta}[/green]"
+    if delta < 0:
+        return f"{mult} [red]{MORE_BELOW}{-delta}[/red]"
+    return f"{mult} [dim]=[/dim]"
+
+
 def render_report(
     results: list[QueryBenchmarkResult],
     top_k: int,
@@ -864,7 +917,8 @@ def render_report(
         if has_sem:
             top_table.add_column("Semantic (cos)")
         if has_hyb:
-            top_table.add_column("Hybrid RRF (score)")
+            top_table.add_column("Hybrid RRF (no adopt)")
+            top_table.add_column("Hybrid RRF (+adopt)")
 
         for i in range(top_k):
             top_cells = [f"#{i + 1}"]
@@ -875,12 +929,22 @@ def render_report(
                 sem_i = res.top_semantic[i] if i < len(res.top_semantic) else None
                 top_cells.append(_fmt_item(sem_i, resolved_set))
             if has_hyb:
+                base_i = res.top_base_rrf[i] if i < len(res.top_base_rrf) else None
+                top_cells.append(_fmt_item(base_i, resolved_set))
                 hyb_i = res.top_hybrid[i] if i < len(res.top_hybrid) else None
                 top_cells.append(_fmt_item(hyb_i, resolved_set))
             top_table.add_row(*top_cells)
         out.print(top_table)
 
-        diag_table = Table(box=ROUNDED, title="Target Tool Diagnostics")
+        diag_caption = (
+            f"Adopt: boost multiplier (×) and rank shift vs unboosted RRF "
+            f"({MORE_ABOVE} up, {MORE_BELOW} down, = same); RRF/RRFSc include boost"
+            if has_hyb
+            else None
+        )
+        diag_table = Table(
+            box=ROUNDED, title="Target Tool Diagnostics", caption=diag_caption
+        )
         diag_table.add_column("Target")
         diag_table.add_column("Resolved")
         diag_table.add_column("Cites", justify="right", no_wrap=True)
@@ -892,6 +956,7 @@ def render_report(
             diag_table.add_column("Sem", justify="right", no_wrap=True)
             diag_table.add_column("Cos", justify="right", no_wrap=True)
         if has_hyb:
+            diag_table.add_column("Adopt", justify="right", no_wrap=True)
             diag_table.add_column("RRF", justify="right", no_wrap=True)
             diag_table.add_column("RRFSc", justify="right", no_wrap=True)
         diag_table.add_column("Diagnosis")
@@ -925,6 +990,7 @@ def render_report(
             if has_hyb:
                 row_cells.extend(
                     [
+                        _fmt_adoption(d.adoption_boost, d.base_rrf_rank, d.hybrid_rank),
                         f"#{d.hybrid_rank}" if d.hybrid_rank is not None else "—",
                         f"{d.hybrid_score:.4f}" if d.hybrid_score is not None else "—",
                     ]
@@ -940,9 +1006,16 @@ def render_report(
     summary_table.add_column(f"Mean NDCG@{top_k}", justify="right")
     summary_table.add_column("Passing Queries", justify="right")
 
-    modes: tuple[Literal["lexical", "semantic", "hybrid"], ...] = (
+    mode_labels = {
+        "lexical": "lexical",
+        "semantic": "semantic",
+        "base_rrf": "hybrid (no boost)",
+        "hybrid": "hybrid (+adopt)",
+    }
+    modes: tuple[Literal["lexical", "semantic", "base_rrf", "hybrid"], ...] = (
         "lexical",
         "semantic",
+        "base_rrf",
         "hybrid",
     )
     for mode_name in modes:
@@ -950,7 +1023,7 @@ def render_report(
         if s is None:
             continue
         summary_table.add_row(
-            mode_name,
+            mode_labels[mode_name],
             f"{s.mean_recall_at_k:.3f}",
             f"{s.mean_mrr:.3f}",
             f"{s.mean_ndcg_at_k:.3f}",
@@ -1007,9 +1080,10 @@ def build_json_payload(
 ) -> dict[str, Any]:
     """Build a JSON-serialisable dictionary for ``--json`` / ``--out``."""
     summary: dict[str, Any] = {}
-    modes: tuple[Literal["lexical", "semantic", "hybrid"], ...] = (
+    modes: tuple[Literal["lexical", "semantic", "base_rrf", "hybrid"], ...] = (
         "lexical",
         "semantic",
+        "base_rrf",
         "hybrid",
     )
     for mode_name in modes:

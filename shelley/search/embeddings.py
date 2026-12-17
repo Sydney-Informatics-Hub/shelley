@@ -65,6 +65,22 @@ class HybridConfig:
             raise ValueError(f"candidate_pool must be >= 1, got {self.candidate_pool}")
 
 
+def compute_adoption_boost(
+    citation_count: int,
+    version_count: int,
+    config: HybridConfig | None = None,
+) -> float:
+    """Return the multiplicative citation + version adoption boost for a tool."""
+    cfg = config if config is not None else HybridConfig()
+    citations = max(0, citation_count)
+    versions = max(0, version_count)
+    return (
+        1.0
+        + cfg.citation_beta * math.log10(1 + citations)
+        + cfg.version_gamma * math.log10(1 + versions)
+    )
+
+
 def fuse_rrf(
     lexical_hits: list[SearchHit],
     semantic_hits: list[SearchHit],
@@ -102,12 +118,8 @@ def fuse_rrf(
         base_rrf = (
             cfg.lexical_weight / (cfg.rrf_k + r_bm25) if r_bm25 is not None else 0.0
         ) + (cfg.semantic_weight / (cfg.rrf_k + r_vec) if r_vec is not None else 0.0)
-        citations = max(0, hit.citation_count)
-        versions = max(0, hit.version_count)
-        adoption_boost = (
-            1.0
-            + cfg.citation_beta * math.log10(1 + citations)
-            + cfg.version_gamma * math.log10(1 + versions)
+        adoption_boost = compute_adoption_boost(
+            hit.citation_count, hit.version_count, cfg
         )
         score = base_rrf * adoption_boost
         fused.append(replace(hit, score=score))

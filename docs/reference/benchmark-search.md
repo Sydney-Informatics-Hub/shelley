@@ -74,9 +74,10 @@ JSON, all others as YAML.
 
 ### Top-K comparison
 
-One column per search mode, each showing the tool and its score. The line above it,
-`FTS5 clauses`, lists the query after stopword removal and synonym expansion. Targets are
-green.
+One column per search mode, each showing the tool and its score. Hybrid runs show both
+`Hybrid RRF (no adopt)` (without the adoption boost) and `Hybrid RRF (+adopt)` (with
+the citation and version boost applied). The line above it, `FTS5 clauses`, lists the
+query after stopword removal and synonym expansion. Targets are green.
 
 ### Target tool diagnostics
 
@@ -87,7 +88,8 @@ green.
 | `Cites`, `Vers` | `citation_count` and `version_count` |
 | `Lex`, `LexSc` | Rank and score in lexical mode, popularity boost included. Hybrid mode fuses the ranking without the boost, so the rank it uses can differ |
 | `Sem`, `Cos` | Semantic rank among all tools, and cosine similarity |
-| `RRF`, `RRFSc` | Final hybrid rank and score |
+| `Adopt` | Adoption boost multiplier (`×`) and rank shift from base RRF (`▲` up, `▼` down, `=` unchanged) |
+| `RRF`, `RRFSc` | Final boosted hybrid rank and score |
 | `Diagnosis` | A [diagnosis code](#diagnosis-codes) |
 
 After a rank, `√` means the tool is inside the candidate pool and `×` that it is outside.
@@ -95,7 +97,9 @@ For `Sem`, the tool must also reach the similarity floor.
 
 ### Suite summary
 
-Each metric is averaged over all queries, for each search mode.
+Each metric is averaged over all queries, for each search mode. Hybrid runs also include
+`hybrid (no boost)` alongside `lexical`, `semantic` and `hybrid (+adopt)` (written as
+`base_rrf` and `hybrid` in `--json` / `--out`).
 
 | Metric | Definition |
 |---|---|
