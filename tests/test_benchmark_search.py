@@ -706,6 +706,8 @@ def test_evaluate_query_and_report_show_adoption_effect_on_rrf(
         assert "Adopt" in rendered
         assert "hybrid (no boost)" in rendered
         assert "hybrid (+adopt)" in rendered
+        assert "Tool" in rendered
+        assert "Resolved" not in rendered
 
         payload = sh_benchmark.build_json_payload(
             corpus, sh_benchmark.RankParams(), 5, [got]
@@ -737,3 +739,115 @@ def test_not_render_report_shows_adoption_without_hybrid(vec_db: Path) -> None:
         assert "hybrid (no boost)" not in rendered
     finally:
         corpus.close()
+
+
+def test_evaluate_query_and_report_show_top_non_target_diagnostics(
+    vec_db: Path,
+) -> None:
+    corpus = sh_benchmark.LoadedCorpus(
+        vec_db, load_vectors=True, embed_fn=lambda _: [1.0, 0.0, 0.0, 0.0]
+    )
+    try:
+        case = sh_benchmark.BenchmarkCase(query="rnaseq", targets=("star",))
+        got = sh_benchmark.evaluate_query(
+            corpus, case, sh_benchmark.RankParams(), top_k=5
+        )
+        non_target_ids = [nt.cvmfs_id for nt in got.top_non_target_diags]
+        assert "star" not in non_target_ids
+        assert "salmon" in non_target_ids
+
+        salmon = next(nt for nt in got.top_non_target_diags if nt.cvmfs_id == "salmon")
+        assert salmon.citation_count == 6000
+        assert salmon.version_count == 1
+        assert salmon.base_rrf_rank == 1
+        assert salmon.hybrid_rank == 2
+        assert salmon.adoption_boost is not None
+        assert salmon.base_rrf_score is not None
+        assert salmon.hybrid_score == pytest.approx(
+            salmon.base_rrf_score * salmon.adoption_boost, rel=1e-6
+        )
+
+        console = Console(record=True, width=160, height=50)
+        sh_benchmark.render_report([got], top_k=5, console=console)
+        rendered = console.export_text()
+        assert "Top-5 Non-Target Diagnostics" in rendered
+        assert "salmon" in rendered
+
+        payload = sh_benchmark.build_json_payload(
+            corpus, sh_benchmark.RankParams(), 5, [got]
+        )
+        assert "top_non_target_diags" in payload["queries"][0]
+
+        alias_case = sh_benchmark.BenchmarkCase(
+            query="clustering", targets=("single-cell",)
+        )
+        alias_got = sh_benchmark.evaluate_query(
+            corpus, alias_case, sh_benchmark.RankParams(), top_k=5
+        )
+        assert "single_cell" not in [
+            nt.cvmfs_id for nt in alias_got.top_non_target_diags
+        ]
+    finally:
+        corpus.close()
+
+
+def test_not_render_report_shows_non_target_table_when_all_top_k_are_targets(
+    vec_db: Path,
+) -> None:
+    corpus = sh_benchmark.LoadedCorpus(
+        vec_db, load_vectors=True, embed_fn=lambda _: [1.0, 0.0, 0.0, 0.0]
+    )
+    try:
+        case = sh_benchmark.BenchmarkCase(
+            query="rnaseq", targets=("star", "salmon")
+        )
+        hyb_got = sh_benchmark.evaluate_query(
+            corpus, case, sh_benchmark.RankParams(), top_k=2
+        )
+        assert hyb_got.top_non_target_diags == ()
+
+        lex_got = sh_benchmark.evaluate_query(
+            corpus, case, sh_benchmark.RankParams(), top_k=2, include_semantic=False
+        )
+        assert lex_got.top_non_target_diags == ()
+
+        for res in (hyb_got, lex_got):
+            console = Console(record=True, width=160, height=50)
+            sh_benchmark.render_report([res], top_k=2, console=console)
+            assert "Non-Target Diagnostics" not in console.export_text()
+    finally:
+        corpus.close()
+
+
+@pytest.mark.parametrize(
+    ("requested_target", "cvmfs_id", "expect"),
+    [
+        ("star", "star", "star"),
+        ("single-cell", "single_cell", "single-cell (single_cell)"),
+        ("unknown-tool", None, "unknown-tool"),
+    ],
+)
+def test_fmt_target_tool_formats_exact_alias_and_missing(
+    requested_target: str, cvmfs_id: str | None, expect: str
+) -> None:
+    diag = sh_benchmark.TargetToolDiag(
+        requested_target=requested_target,
+        cvmfs_id=cvmfs_id,
+        in_index=cvmfs_id is not None,
+        citation_count=0,
+        version_count=0,
+        lexical_rank=None,
+        lexical_score=None,
+        lexical_in_pool=False,
+        semantic_rank=None,
+        semantic_cosine=None,
+        semantic_in_pool=False,
+        base_rrf_rank=None,
+        base_rrf_score=None,
+        adoption_boost=None,
+        hybrid_rank=None,
+        hybrid_score=None,
+        failure_reason="PASS" if cvmfs_id is not None else "NOT_IN_INDEX",
+    )
+    got = sh_benchmark._fmt_target_tool(diag)
+    assert got == expect

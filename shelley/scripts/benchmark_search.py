@@ -165,6 +165,26 @@ class TargetToolDiag:
 
 
 @dataclass(frozen=True)
+class TopToolDiag:
+    """Per-tool diagnostic row for a non-target tool in the resulting top-K."""
+
+    cvmfs_id: str
+    citation_count: int
+    version_count: int
+    lexical_rank: int | None
+    lexical_score: float | None
+    lexical_in_pool: bool
+    semantic_rank: int | None
+    semantic_cosine: float | None
+    semantic_in_pool: bool
+    base_rrf_rank: int | None
+    base_rrf_score: float | None
+    adoption_boost: float | None
+    hybrid_rank: int | None
+    hybrid_score: float | None
+
+
+@dataclass(frozen=True)
 class ModeMetrics:
     """IR metrics for a single ranking mode on one query."""
 
@@ -187,6 +207,7 @@ class QueryBenchmarkResult:
     top_base_rrf: tuple[RankedItem, ...]
     top_hybrid: tuple[RankedItem, ...]
     target_diags: tuple[TargetToolDiag, ...]
+    top_non_target_diags: tuple[TopToolDiag, ...]
     lexical_metrics: ModeMetrics | None
     semantic_metrics: ModeMetrics | None
     base_rrf_metrics: ModeMetrics | None
@@ -589,6 +610,45 @@ def evaluate_query(
 
     resolved_targets: set[str] = set()
     diags: list[TargetToolDiag] = []
+    sem_floor = (
+        params.min_similarity
+        if lexical_ranked
+        else max(params.min_similarity, params.semantic_only_min_similarity)
+    )
+
+    def _tool_metrics(rec: ToolRecord) -> dict[str, Any]:
+        lex_item = lex_map.get(rec.cvmfs_id)
+        sem_item = sem_map.get(rec.cvmfs_id)
+        base_item = base_rrf_map.get(rec.cvmfs_id)
+        hyb_item = hyb_map.get(rec.cvmfs_id)
+        lex_rank = lex_item.rank if lex_item is not None else None
+        sem_rank = sem_item.rank if sem_item is not None else None
+        return {
+            "citation_count": rec.citation_count,
+            "version_count": rec.version_count,
+            "lexical_rank": lex_rank,
+            "lexical_score": lex_item.score if lex_item is not None else None,
+            "lexical_in_pool": lex_rank is not None
+            and lex_rank <= params.candidate_pool,
+            "semantic_rank": sem_rank,
+            "semantic_cosine": sem_item.score if sem_item is not None else None,
+            "semantic_in_pool": (
+                sem_item is not None
+                and sem_item.score >= sem_floor
+                and sem_item.rank <= params.candidate_pool
+            ),
+            "base_rrf_rank": base_item.rank if base_item is not None else None,
+            "base_rrf_score": base_item.score if base_item is not None else None,
+            "adoption_boost": (
+                compute_adoption_boost(
+                    rec.citation_count, rec.version_count, hybrid_cfg
+                )
+                if run_hybrid
+                else None
+            ),
+            "hybrid_rank": hyb_item.rank if hyb_item is not None else None,
+            "hybrid_score": hyb_item.score if hyb_item is not None else None,
+        }
 
     for req_target in case.targets:
         rec = _resolve_target(corpus, req_target)
@@ -617,41 +677,14 @@ def evaluate_query(
             continue
 
         resolved_targets.add(rec.cvmfs_id)
-        lex_item = lex_map.get(rec.cvmfs_id)
-        sem_item = sem_map.get(rec.cvmfs_id)
-        base_item = base_rrf_map.get(rec.cvmfs_id)
-        hyb_item = hyb_map.get(rec.cvmfs_id)
-
-        lex_rank = lex_item.rank if lex_item is not None else None
-        sem_rank = sem_item.rank if sem_item is not None else None
-        base_rrf_rank = base_item.rank if base_item is not None else None
-        base_rrf_score = base_item.score if base_item is not None else None
-        adoption_boost = (
-            compute_adoption_boost(rec.citation_count, rec.version_count, hybrid_cfg)
-            if run_hybrid
-            else None
-        )
-        hyb_rank = hyb_item.rank if hyb_item is not None else None
-
-        lex_in_pool = lex_rank is not None and lex_rank <= params.candidate_pool
-        sem_floor = (
-            params.min_similarity
-            if lexical_ranked
-            else max(params.min_similarity, params.semantic_only_min_similarity)
-        )
-        sem_in_pool = (
-            sem_item is not None
-            and sem_item.score >= sem_floor
-            and sem_item.rank <= params.candidate_pool
-        )
-
+        metrics = _tool_metrics(rec)
         reason = classify_target_miss(
             in_index=True,
-            lexical_rank=lex_rank,
-            lexical_in_pool=lex_in_pool,
-            semantic_rank=sem_rank,
-            semantic_in_pool=sem_in_pool,
-            hybrid_rank=hyb_rank,
+            lexical_rank=metrics["lexical_rank"],
+            lexical_in_pool=metrics["lexical_in_pool"],
+            semantic_rank=metrics["semantic_rank"],
+            semantic_in_pool=metrics["semantic_in_pool"],
+            hybrid_rank=metrics["hybrid_rank"],
             top_k=top_k,
             has_semantic=run_semantic,
             has_lexical=include_lexical,
@@ -661,22 +694,27 @@ def evaluate_query(
                 requested_target=req_target,
                 cvmfs_id=rec.cvmfs_id,
                 in_index=True,
-                citation_count=rec.citation_count,
-                version_count=rec.version_count,
-                lexical_rank=lex_rank,
-                lexical_score=lex_item.score if lex_item is not None else None,
-                lexical_in_pool=lex_in_pool,
-                semantic_rank=sem_rank,
-                semantic_cosine=sem_item.score if sem_item is not None else None,
-                semantic_in_pool=sem_in_pool,
-                base_rrf_rank=base_rrf_rank,
-                base_rrf_score=base_rrf_score,
-                adoption_boost=adoption_boost,
-                hybrid_rank=hyb_rank,
-                hybrid_score=hyb_item.score if hyb_item is not None else None,
                 failure_reason=reason,
+                **metrics,
             )
         )
+
+    if run_hybrid:
+        primary_top = hybrid_ranked[:top_k]
+    elif run_semantic:
+        primary_top = semantic_ranked[:top_k]
+    else:
+        primary_top = lexical_ranked[:top_k]
+
+    non_target_diags = [
+        TopToolDiag(
+            cvmfs_id=rec.cvmfs_id,
+            **_tool_metrics(rec),
+        )
+        for item in primary_top
+        if item.cvmfs_id not in resolved_targets
+        and (rec := corpus.tools_by_rowid.get(item.rowid)) is not None
+    ]
 
     lex_metrics = (
         compute_metrics(lexical_ranked, resolved_targets, top_k)
@@ -707,6 +745,7 @@ def evaluate_query(
         top_base_rrf=tuple(base_rrf_ranked[:top_k]),
         top_hybrid=tuple(hybrid_ranked[:top_k]),
         target_diags=tuple(diags),
+        top_non_target_diags=tuple(non_target_diags),
         lexical_metrics=lex_metrics,
         semantic_metrics=sem_metrics,
         base_rrf_metrics=base_rrf_metrics,
@@ -883,6 +922,74 @@ def _fmt_adoption(
     return f"{mult} [dim]=[/dim]"
 
 
+def _fmt_target_tool(diag: TargetToolDiag) -> str:
+    if diag.cvmfs_id is None:
+        return diag.requested_target
+    if diag.cvmfs_id.lower() != diag.requested_target.strip().lower():
+        return f"{diag.requested_target} ({diag.cvmfs_id})"
+    return diag.cvmfs_id
+
+
+def _add_diag_metric_columns(
+    table: Table, *, has_lex: bool, has_sem: bool, has_hyb: bool
+) -> None:
+    """Append shared diagnostic metric columns (Cites..RRFSc) to a Rich table."""
+    table.add_column("Cites", justify="right", no_wrap=True)
+    table.add_column("Vers", justify="right", no_wrap=True)
+    if has_lex:
+        table.add_column("Lex", justify="right", no_wrap=True)
+        table.add_column("LexSc", justify="right", no_wrap=True)
+    if has_sem:
+        table.add_column("Sem", justify="right", no_wrap=True)
+        table.add_column("Cos", justify="right", no_wrap=True)
+    if has_hyb:
+        table.add_column("Adopt", justify="right", no_wrap=True)
+        table.add_column("RRF", justify="right", no_wrap=True)
+        table.add_column("RRFSc", justify="right", no_wrap=True)
+
+
+def _diag_metric_cells(
+    diag: TargetToolDiag | TopToolDiag,
+    *,
+    in_index: bool,
+    has_lex: bool,
+    has_sem: bool,
+    has_hyb: bool,
+) -> list[str]:
+    """Format shared diagnostic metric cells for a target or top non-target row."""
+    cells = [
+        str(diag.citation_count) if in_index else "—",
+        str(diag.version_count) if in_index else "—",
+    ]
+    if has_lex:
+        cells.extend(
+            [
+                _fmt_rank(diag.lexical_rank, diag.lexical_in_pool),
+                f"{diag.lexical_score:.3f}" if diag.lexical_score is not None else "—",
+            ]
+        )
+    if has_sem:
+        cells.extend(
+            [
+                _fmt_rank(diag.semantic_rank, diag.semantic_in_pool),
+                f"{diag.semantic_cosine:.3f}"
+                if diag.semantic_cosine is not None
+                else "—",
+            ]
+        )
+    if has_hyb:
+        cells.extend(
+            [
+                _fmt_adoption(
+                    diag.adoption_boost, diag.base_rrf_rank, diag.hybrid_rank
+                ),
+                f"#{diag.hybrid_rank}" if diag.hybrid_rank is not None else "—",
+                f"{diag.hybrid_score:.4f}" if diag.hybrid_score is not None else "—",
+            ]
+        )
+    return cells
+
+
 def render_report(
     results: list[QueryBenchmarkResult],
     top_k: int,
@@ -937,67 +1044,56 @@ def render_report(
         out.print(top_table)
 
         diag_caption = (
-            f"Adopt: boost multiplier (×) and rank shift vs unboosted RRF "
-            f"({MORE_ABOVE} up, {MORE_BELOW} down, = same); RRF/RRFSc include boost"
+            f"Adopt: adoption boost multiplier (×) and rank shift vs unboosted RRF "
+            f"({MORE_ABOVE} up, {MORE_BELOW} down, = same); RRF/RRFSc include adoption boost"
             if has_hyb
             else None
         )
         diag_table = Table(
             box=ROUNDED, title="Target Tool Diagnostics", caption=diag_caption
         )
-        diag_table.add_column("Target")
-        diag_table.add_column("Resolved")
-        diag_table.add_column("Cites", justify="right", no_wrap=True)
-        diag_table.add_column("Vers", justify="right", no_wrap=True)
-        if has_lex:
-            diag_table.add_column("Lex", justify="right", no_wrap=True)
-            diag_table.add_column("LexSc", justify="right", no_wrap=True)
-        if has_sem:
-            diag_table.add_column("Sem", justify="right", no_wrap=True)
-            diag_table.add_column("Cos", justify="right", no_wrap=True)
-        if has_hyb:
-            diag_table.add_column("Adopt", justify="right", no_wrap=True)
-            diag_table.add_column("RRF", justify="right", no_wrap=True)
-            diag_table.add_column("RRFSc", justify="right", no_wrap=True)
+        diag_table.add_column("Tool")
+        _add_diag_metric_columns(
+            diag_table, has_lex=has_lex, has_sem=has_sem, has_hyb=has_hyb
+        )
         diag_table.add_column("Diagnosis")
 
         for d in res.target_diags:
             reason_style = "green" if d.failure_reason == "PASS" else "yellow"
             row_cells = [
-                d.requested_target,
-                d.cvmfs_id or "—",
-                str(d.citation_count) if d.in_index else "—",
-                str(d.version_count) if d.in_index else "—",
+                _fmt_target_tool(d),
+                *_diag_metric_cells(
+                    d,
+                    in_index=d.in_index,
+                    has_lex=has_lex,
+                    has_sem=has_sem,
+                    has_hyb=has_hyb,
+                ),
+                f"[{reason_style}]{d.failure_reason}[/{reason_style}]",
             ]
-            if has_lex:
-                row_cells.extend(
-                    [
-                        _fmt_rank(d.lexical_rank, d.lexical_in_pool),
-                        f"{d.lexical_score:.3f}"
-                        if d.lexical_score is not None
-                        else "—",
-                    ]
-                )
-            if has_sem:
-                row_cells.extend(
-                    [
-                        _fmt_rank(d.semantic_rank, d.semantic_in_pool),
-                        f"{d.semantic_cosine:.3f}"
-                        if d.semantic_cosine is not None
-                        else "—",
-                    ]
-                )
-            if has_hyb:
-                row_cells.extend(
-                    [
-                        _fmt_adoption(d.adoption_boost, d.base_rrf_rank, d.hybrid_rank),
-                        f"#{d.hybrid_rank}" if d.hybrid_rank is not None else "—",
-                        f"{d.hybrid_score:.4f}" if d.hybrid_score is not None else "—",
-                    ]
-                )
-            row_cells.append(f"[{reason_style}]{d.failure_reason}[/{reason_style}]")
             diag_table.add_row(*row_cells)
         out.print(diag_table)
+
+        if res.top_non_target_diags:
+            non_target_table = Table(
+                box=ROUNDED, title=f"Top-{top_k} Non-Target Diagnostics"
+            )
+            non_target_table.add_column("Tool")
+            _add_diag_metric_columns(
+                non_target_table, has_lex=has_lex, has_sem=has_sem, has_hyb=has_hyb
+            )
+            for nt in res.top_non_target_diags:
+                non_target_table.add_row(
+                    nt.cvmfs_id,
+                    *_diag_metric_cells(
+                        nt,
+                        in_index=True,
+                        has_lex=has_lex,
+                        has_sem=has_sem,
+                        has_hyb=has_hyb,
+                    ),
+                )
+            out.print(non_target_table)
 
     summary_table = Table(box=ROUNDED, title=f"Suite Summary (K={top_k})")
     summary_table.add_column("Mode", no_wrap=True)

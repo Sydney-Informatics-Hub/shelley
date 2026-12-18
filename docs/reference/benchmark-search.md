@@ -83,8 +83,7 @@ query after stopword removal and synonym expansion. Targets are green.
 
 | Column | Contents |
 |---|---|
-| `Target` | The target as written in the spec |
-| `Resolved` | Its `cvmfs_id` in the index, or `—` if absent |
+| `Tool` | The target as written in the spec, with its resolved `cvmfs_id` in parentheses when different |
 | `Cites`, `Vers` | `citation_count` and `version_count` |
 | `Lex`, `LexSc` | Rank and score in lexical mode, popularity boost included. Hybrid mode fuses the ranking without the boost, so the rank it uses can differ |
 | `Sem`, `Cos` | Semantic rank among all tools, and cosine similarity |
@@ -94,6 +93,13 @@ query after stopword removal and synonym expansion. Targets are green.
 
 After a rank, `√` means the tool is inside the candidate pool and `×` that it is outside.
 For `Sem`, the tool must also reach the similarity floor.
+
+### Top-K non-target diagnostics
+
+Lists the tools from the resulting top `K` that are not already in the target list,
+using the same columns as [Target tool diagnostics](#target-tool-diagnostics) (without
+`Diagnosis`). Omitted when every top `K` result is already a target or when there are no
+results.
 
 ### Suite summary
 
