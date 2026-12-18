@@ -391,11 +391,10 @@ def test_evaluate_query_semantic_only_mode(vec_db: Path) -> None:
 @pytest.mark.parametrize(
     "argv",
     [
-        ["--no-lexical", "--no-semantic"],
-        ["--semantic-only", "--no-semantic"],
-        ["--no-lexical", "--sweep"],
-        ["--json", "--format", "markdown"],
-        ["--json", "--format", "terminal"],
+        ["--mode", "semantic", "--sweep"],
+        ["--mode", "lexical", "--sweep"],
+        ["--mode", "invalid"],
+        ["--format", "invalid"],
     ],
 )
 def test_not_main_accepts_conflicting_mode_flags(argv: list[str]) -> None:
@@ -992,7 +991,8 @@ def test_main_format_and_out_extension_inference(
             [
                 "--db",
                 str(vec_db),
-                "--no-semantic",
+                "--mode",
+                "lexical",
                 "--query",
                 "rnaseq",
                 "--targets",
@@ -1011,22 +1011,26 @@ def test_main_format_and_out_extension_inference(
     assert "### Verbose Breakdown" in stdout_md
 
     json_out = tmp_path / "report.json"
-    buf_term = io.StringIO()
-    with contextlib.redirect_stdout(buf_term):
+    buf_json = io.StringIO()
+    with contextlib.redirect_stdout(buf_json):
         sh_benchmark.main(
             [
                 "--db",
                 str(vec_db),
-                "--no-semantic",
+                "--mode",
+                "lexical",
                 "--query",
                 "rnaseq",
                 "--targets",
                 "star",
                 "--verbose",
+                "--format",
+                "json",
                 "--out",
                 str(json_out),
             ]
         )
     payload = json.loads(json_out.read_text(encoding="utf-8"))
+    assert json.loads(buf_json.getvalue()) == payload
     assert payload["queries"][0]["pool_stats"] is not None
     assert payload["queries"][0]["target_diags"][0]["verbose"] is not None

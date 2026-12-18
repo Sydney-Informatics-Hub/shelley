@@ -1798,7 +1798,7 @@ def build_json_payload(
     top_k: int,
     results: list[QueryBenchmarkResult],
 ) -> dict[str, Any]:
-    """Build a JSON-serialisable dictionary for ``--json`` / ``--out``."""
+    """Build a JSON-serialisable dictionary for ``--format json`` / ``--out``."""
     summary: dict[str, Any] = {}
     modes: tuple[Literal["lexical", "semantic", "base_rrf", "hybrid"], ...] = (
         "lexical",
@@ -1832,93 +1832,181 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         description="Developer search rank benchmark (Lexical vs Semantic vs Hybrid RRF)."
     )
-    parser.add_argument("--db", type=Path, default=DEFAULT_DB_PATH)
-    parser.add_argument("--spec", type=Path, default=None)
-    parser.add_argument("--query", type=str, default=None)
-    parser.add_argument("--targets", type=str, default=None)
-    parser.add_argument("--top-k", type=int, default=5)
-    parser.add_argument("--no-semantic", action="store_true")
-    parser.add_argument(
-        "--no-lexical", "--semantic-only", action="store_true", dest="no_lexical"
+
+    input_group = parser.add_argument_group("input and mode")
+    input_group.add_argument(
+        "--db",
+        type=Path,
+        default=DEFAULT_DB_PATH,
+        metavar="PATH",
+        help="Path to search_index.db (default: %(default)s)",
     )
-    parser.add_argument(
-        "--use-query-embed",
-        action=argparse.BooleanOptionalAction,
-        default=_DEFAULT_HYBRID.use_query_embed,
-        help="Use BGE query_embed() instruction prefix (default: enabled)",
+    input_group.add_argument(
+        "--spec",
+        type=Path,
+        default=None,
+        metavar="PATH",
+        help="YAML/JSON query spec file (default: built-in 10-query suite)",
     )
-    parser.add_argument(
-        "--bm25-weights",
+    input_group.add_argument(
+        "-q",
+        "--query",
         type=str,
-        default=",".join(str(w) for w in _DEFAULT_LEXICAL.bm25_weights),
+        default=None,
+        metavar="TEXT",
+        help="Evaluate a single query (requires --targets)",
     )
-    parser.add_argument(
-        "--coverage-exp", type=float, default=_DEFAULT_LEXICAL.coverage_exp
+    input_group.add_argument(
+        "-t",
+        "--targets",
+        type=str,
+        default=None,
+        metavar="IDS",
+        help="Comma-separated expected tool IDs for --query",
     )
-    parser.add_argument(
-        "--lex-citation-weight",
-        type=float,
-        default=_DEFAULT_LEXICAL.citation_weight,
+    input_group.add_argument(
+        "-k",
+        "--top-k",
+        type=int,
+        default=5,
+        metavar="N",
+        help="Cutoff K for tables, metrics, and diagnosis (default: %(default)s)",
     )
-    parser.add_argument(
-        "--lex-version-weight",
-        type=float,
-        default=_DEFAULT_LEXICAL.version_weight,
+    input_group.add_argument(
+        "--mode",
+        choices=("hybrid", "lexical", "semantic"),
+        default="hybrid",
+        help="Ranking mode to evaluate (default: %(default)s)",
     )
-    parser.add_argument("--rrf-k", type=int, default=_DEFAULT_HYBRID.rrf_k)
-    parser.add_argument(
-        "--citation-beta", type=float, default=_DEFAULT_HYBRID.citation_beta
+    input_group.add_argument(
+        "--sweep",
+        action="store_true",
+        help="Sweep hybrid RRF parameters instead of printing a report",
     )
-    parser.add_argument(
-        "--version-gamma", type=float, default=_DEFAULT_HYBRID.version_gamma
-    )
-    parser.add_argument(
-        "--lex-weight", type=float, default=_DEFAULT_HYBRID.lexical_weight
-    )
-    parser.add_argument(
-        "--sem-weight", type=float, default=_DEFAULT_HYBRID.semantic_weight
-    )
-    parser.add_argument(
-        "--candidate-pool", type=int, default=_DEFAULT_HYBRID.candidate_pool
-    )
-    parser.add_argument(
-        "--min-similarity", type=float, default=_DEFAULT_HYBRID.min_similarity
-    )
-    parser.add_argument(
-        "--semantic-only-min-similarity",
-        type=float,
-        default=_DEFAULT_HYBRID.semantic_only_min_similarity,
-    )
-    parser.add_argument("--sweep", action="store_true")
-    parser.add_argument(
+
+    output_group = parser.add_argument_group("output")
+    output_group.add_argument(
         "-v",
         "--verbose",
         action="store_true",
         help="Include active parameters, pool boundaries, and FTS5/RRF/boost breakdowns",
     )
-    parser.add_argument(
+    output_group.add_argument(
+        "-f",
         "--format",
         choices=("terminal", "markdown", "json"),
-        default=None,
+        default="terminal",
         dest="output_format",
-        help="Stdout report format (default: terminal, or json when --json is set)",
+        help="Stdout report format (default: %(default)s)",
     )
-    parser.add_argument("--json", action="store_true", dest="as_json")
-    parser.add_argument("--out", type=Path, default=None)
+    output_group.add_argument(
+        "-o",
+        "--out",
+        type=Path,
+        default=None,
+        metavar="PATH",
+        help="Write report to PATH (Markdown for .md/.markdown, JSON otherwise)",
+    )
+
+    lex_group = parser.add_argument_group("lexical parameters")
+    lex_group.add_argument(
+        "--bm25-weights",
+        type=str,
+        default=",".join(str(w) for w in _DEFAULT_LEXICAL.bm25_weights),
+        metavar="W1..W5",
+        help="Column weights: name,cvmfs_id,edam_op,edam_topic,desc (default: %(default)s)",
+    )
+    lex_group.add_argument(
+        "--coverage-exp",
+        type=float,
+        default=_DEFAULT_LEXICAL.coverage_exp,
+        metavar="X",
+        help="Exponent on matched query clause fraction (default: %(default)s)",
+    )
+    lex_group.add_argument(
+        "--lex-citation-weight",
+        type=float,
+        default=_DEFAULT_LEXICAL.citation_weight,
+        metavar="X",
+        help="Citation boost weight in lexical mode (default: %(default)s)",
+    )
+    lex_group.add_argument(
+        "--lex-version-weight",
+        type=float,
+        default=_DEFAULT_LEXICAL.version_weight,
+        metavar="X",
+        help="Version count boost weight in lexical mode (default: %(default)s)",
+    )
+
+    hyb_group = parser.add_argument_group("hybrid and semantic parameters")
+    hyb_group.add_argument(
+        "--rrf-k",
+        type=int,
+        default=_DEFAULT_HYBRID.rrf_k,
+        metavar="N",
+        help="RRF rank smoothing constant (default: %(default)s)",
+    )
+    hyb_group.add_argument(
+        "--lex-weight",
+        type=float,
+        default=_DEFAULT_HYBRID.lexical_weight,
+        metavar="X",
+        help="Weight of lexical rank in RRF (default: %(default)s)",
+    )
+    hyb_group.add_argument(
+        "--sem-weight",
+        type=float,
+        default=_DEFAULT_HYBRID.semantic_weight,
+        metavar="X",
+        help="Weight of semantic rank in RRF (default: %(default)s)",
+    )
+    hyb_group.add_argument(
+        "--citation-beta",
+        type=float,
+        default=_DEFAULT_HYBRID.citation_beta,
+        metavar="X",
+        help="Citation boost multiplier in hybrid mode (default: %(default)s)",
+    )
+    hyb_group.add_argument(
+        "--version-gamma",
+        type=float,
+        default=_DEFAULT_HYBRID.version_gamma,
+        metavar="X",
+        help="Version count boost multiplier in hybrid mode (default: %(default)s)",
+    )
+    hyb_group.add_argument(
+        "--candidate-pool",
+        type=int,
+        default=_DEFAULT_HYBRID.candidate_pool,
+        metavar="N",
+        help="Candidates kept per mode before fusion (default: %(default)s)",
+    )
+    hyb_group.add_argument(
+        "--min-similarity",
+        type=float,
+        default=_DEFAULT_HYBRID.min_similarity,
+        metavar="X",
+        help="Minimum cosine similarity when lexical matches exist (default: %(default)s)",
+    )
+    hyb_group.add_argument(
+        "--semantic-only-min-similarity",
+        type=float,
+        default=_DEFAULT_HYBRID.semantic_only_min_similarity,
+        metavar="X",
+        help="Minimum cosine similarity when lexical finds nothing (default: %(default)s)",
+    )
     args = parser.parse_args(argv)
 
     if args.top_k < 1:
         parser.error("--top-k must be >= 1")
     if args.candidate_pool < 1:
         parser.error("--candidate-pool must be >= 1")
-    if args.no_lexical and args.no_semantic:
-        parser.error("Cannot combine --no-lexical with --no-semantic")
-    if args.no_lexical and args.sweep:
-        parser.error("--sweep requires both lexical and semantic modes")
-    if args.as_json and args.output_format in ("terminal", "markdown"):
-        parser.error(f"Cannot combine --json with --format {args.output_format}")
+    if args.sweep and args.mode != "hybrid":
+        parser.error("--sweep requires --mode hybrid")
 
-    stdout_format = "json" if args.as_json else (args.output_format or "terminal")
+    include_lexical = args.mode != "semantic"
+    include_semantic = args.mode != "lexical"
+    stdout_format = args.output_format
     out_is_md = (
         args.out is not None and args.out.suffix.lower() in {".md", ".markdown"}
     )
@@ -1953,19 +2041,18 @@ def main(argv: list[str] | None = None) -> None:
         candidate_pool=args.candidate_pool,
         min_similarity=args.min_similarity,
         semantic_only_min_similarity=args.semantic_only_min_similarity,
-        use_query_embed=args.use_query_embed,
     )
 
     try:
-        corpus = LoadedCorpus(args.db, load_vectors=not args.no_semantic)
+        corpus = LoadedCorpus(args.db, load_vectors=include_semantic)
     except (FileNotFoundError, sqlite3.Error) as exc:
         print(f"Error opening search index {args.db}: {exc}", file=sys.stderr)
         sys.exit(1)
 
     try:
-        if args.no_lexical and not corpus.has_semantic:
+        if args.mode == "semantic" and not corpus.has_semantic:
             print(
-                "Error: --no-lexical / --semantic-only requires semantic embeddings "
+                "Error: --mode semantic requires semantic embeddings "
                 "(shelley[embeddings] + precomputed vectors in search_index.db).",
                 file=sys.stderr,
             )
@@ -2003,8 +2090,8 @@ def main(argv: list[str] | None = None) -> None:
                 case,
                 params,
                 top_k=args.top_k,
-                include_lexical=not args.no_lexical,
-                include_semantic=not args.no_semantic,
+                include_lexical=include_lexical,
+                include_semantic=include_semantic,
                 verbose=args.verbose,
             )
             for case in cases

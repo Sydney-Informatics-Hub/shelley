@@ -18,16 +18,14 @@ uv run python -m shelley.scripts.benchmark_search [options]
 |---|---|---|---|
 | `--db` | path | `shelley/data/search_index.db` | Search index to read |
 | `--spec` | path | built-in 10-query suite | [Spec file](#spec-file-fields) of queries. Ignored when `--query` is given |
-| `--query` | string | — | Run one query. Requires `--targets` |
-| `--targets` | comma-separated list | — | Expected tools for `--query` |
-| `--top-k` | int, ≥ 1 | `5` | Cutoff `K` for the tables, metrics and diagnosis |
-| `--no-semantic` | flag | off | Lexical search only |
-| `--semantic-only`, `--no-lexical` | flag | off | Semantic search only. Cannot be combined with `--no-semantic` or `--sweep` |
-| `--sweep` | flag | off | Evaluate the [sweep grid](#sweep-grid) instead of printing a report. Requires embeddings |
+| `-q`, `--query` | string | — | Run one query. Requires `--targets` |
+| `-t`, `--targets` | comma-separated list | — | Expected tools for `--query` |
+| `-k`, `--top-k` | int, ≥ 1 | `5` | Cutoff `K` for the tables, metrics and diagnosis |
+| `--mode` | `hybrid`, `lexical`, `semantic` | `hybrid` | Ranking mode to evaluate |
+| `--sweep` | flag | off | Evaluate the [sweep grid](#sweep-grid) instead of printing a report. Requires `--mode hybrid` |
 | `-v`, `--verbose` | flag | off | Show active parameters, pool boundaries and FTS5/RRF/boost breakdowns |
-| `--format` | `terminal`, `markdown`, `json` | `terminal` | Stdout report format (defaults to `json` when `--json` is set) |
-| `--json` | flag | off | Print JSON instead of tables. With `--sweep`, prints the best 20 combinations |
-| `--out` | path | — | Write the report to a file (Markdown for `.md`/`.markdown`, JSON otherwise). With `--sweep`, writes every combination |
+| `-f`, `--format` | `terminal`, `markdown`, `json` | `terminal` | Stdout report format. With `--sweep` and `json`, prints the best 20 combinations |
+| `-o`, `--out` | path | — | Write the report to a file (Markdown for `.md`/`.markdown`, JSON otherwise). With `--sweep`, writes every combination |
 
 Without `shelley[embeddings]`, the benchmark runs lexical search only.
 
@@ -54,7 +52,6 @@ benchmark run.
 | `--sem-weight` | `HybridConfig.semantic_weight` | float | `1.0` | Weight of the semantic rank in fusion |
 | `--citation-beta` | `HybridConfig.citation_beta` | float | `0.30` | Citation boost, hybrid mode |
 | `--version-gamma` | `HybridConfig.version_gamma` | float | `0.35` | Version count boost, hybrid mode |
-| `--use-query-embed`, `--no-use-query-embed` | `HybridConfig.use_query_embed` | flag | on | Embed queries with fastembed's `query_embed()` or `embed()`. Both give the same vector for the current model (fastembed 0.9.1) |
 
 ---
 
@@ -127,7 +124,7 @@ and a `Verbose Breakdown` table for each target and top non-target.
 
 Each metric is averaged over all queries, for each search mode. Hybrid runs also include
 `hybrid (no boost)` alongside `lexical`, `semantic` and `hybrid (+adopt)` (written as
-`base_rrf` and `hybrid` in `--json` / `--out`).
+`base_rrf` and `hybrid` in JSON output (`--format json` or `--out`)).
 
 | Metric | Definition |
 |---|---|
@@ -153,7 +150,7 @@ score.
 | `BOTH_OUTSIDE_POOL` | In neither pool |
 | `OUTRANKED_IN_RRF` | In both pools, but below the top `K` |
 
-With `--no-semantic` or `--semantic-only`, the code is based on that mode's ranking and
+With `--mode lexical` or `--mode semantic`, the code is based on that mode's ranking and
 pool alone.
 
 ---

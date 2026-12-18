@@ -124,12 +124,12 @@ uv run python -m shelley.scripts.benchmark_search \
 
 ## Run one search mode
 
-Use `--no-semantic` to see what users get without `shelley[embeddings]`. It takes a
+Use `--mode lexical` to see what users get without `shelley[embeddings]`. It takes a
 second or two, so it is also the quickest way to try a lexical change.
 
 ```bash
-uv run python -m shelley.scripts.benchmark_search --no-semantic     # lexical only
-uv run python -m shelley.scripts.benchmark_search --semantic-only   # embeddings only
+uv run python -m shelley.scripts.benchmark_search --mode lexical    # lexical only
+uv run python -m shelley.scripts.benchmark_search --mode semantic   # embeddings only
 ```
 
 ## Write your own query suite
@@ -258,7 +258,7 @@ yourself on the same command. See
 A setting that wins on 10 queries may only fit those 10. Before changing the default values:
 
 1. Check that it improves both the built-in suite and your own.
-2. Check that `--no-semantic` results are no worse.
+2. Check that `--mode lexical` results are no worse.
 3. If you changed a similarity floor, check that a nonsense query still finds nothing. The
    **Hybrid RRF (+adopt)** column should be empty:
    ```bash
@@ -286,5 +286,5 @@ uv run python -m shelley.scripts.benchmark_search --format markdown --out report
 
 ### `Parameter sweep requires semantic embeddings`
 
-A sweep tunes hybrid search, so it needs the embeddings extra and can't be combined with
-`--no-semantic`. Install the extra as in [Set up](#set-up).
+A sweep tunes hybrid search, so it needs the embeddings extra and requires `--mode hybrid`.
+Install the extra as in [Set up](#set-up).
