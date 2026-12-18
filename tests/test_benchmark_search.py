@@ -1,6 +1,8 @@
 """Unit tests for shelley.scripts.benchmark_search."""
 
+import contextlib
 import gzip
+import io
 import json
 import math
 import sqlite3
@@ -392,6 +394,8 @@ def test_evaluate_query_semantic_only_mode(vec_db: Path) -> None:
         ["--no-lexical", "--no-semantic"],
         ["--semantic-only", "--no-semantic"],
         ["--no-lexical", "--sweep"],
+        ["--json", "--format", "markdown"],
+        ["--json", "--format", "terminal"],
     ],
 )
 def test_not_main_accepts_conflicting_mode_flags(argv: list[str]) -> None:
@@ -851,3 +855,178 @@ def test_fmt_target_tool_formats_exact_alias_and_missing(
     )
     got = sh_benchmark._fmt_target_tool(diag)
     assert got == expect
+
+
+def test_evaluate_query_verbose_populates_breakdowns_and_exact_identities(
+    vec_db: Path,
+) -> None:
+    corpus = sh_benchmark.LoadedCorpus(
+        vec_db, load_vectors=True, embed_fn=lambda _: [1.0, 0.0, 0.0, 0.0]
+    )
+    try:
+        case = sh_benchmark.BenchmarkCase(
+            query="rnaseq quantification", targets=("star", "salmon")
+        )
+        params = sh_benchmark.RankParams(rrf_k=40)
+        got = sh_benchmark.evaluate_query(
+            corpus, case, params, top_k=5, verbose=True
+        )
+        assert got.pool_stats is not None
+        assert got.pool_stats.lexical_pool_size == 2
+        assert got.pool_stats.semantic_pool_size == 2
+        assert got.pool_stats.semantic_floor == pytest.approx(0.45, rel=1e-6)
+        assert got.pool_stats.semantic_pool_cutoff == pytest.approx(0.8, abs=1e-2)
+
+        by_id = {d.cvmfs_id: d for d in got.target_diags}
+        star = by_id["star"]
+        assert star.verbose is not None
+        assert star.verbose.clauses_matched == 1
+        assert star.verbose.clauses_total == 2
+        assert star.verbose.missed_clauses == ('"quantification"',)
+        assert "description" in star.verbose.matched_fields
+        assert star.verbose.raw_lexical_rank is not None
+        assert star.verbose.semantic_gate == "OK"
+
+        salmon = by_id["salmon"]
+        assert salmon.verbose is not None
+        assert salmon.verbose.clauses_matched == 2
+        assert salmon.verbose.clauses_total == 2
+        assert salmon.verbose.missed_clauses == ()
+
+        for d in got.target_diags:
+            assert d.verbose is not None
+            assert d.base_rrf_score is not None
+            assert d.adoption_boost is not None
+            assert d.verbose.rrf_lex_contribution is not None
+            assert d.verbose.rrf_sem_contribution is not None
+            assert d.verbose.citation_boost_part is not None
+            assert d.verbose.version_boost_part is not None
+            assert (
+                d.verbose.rrf_lex_contribution + d.verbose.rrf_sem_contribution
+                == pytest.approx(d.base_rrf_score, rel=1e-6)
+            )
+            assert (
+                1.0
+                + d.verbose.citation_boost_part
+                + d.verbose.version_boost_part
+                == pytest.approx(d.adoption_boost, rel=1e-6)
+            )
+
+        assert all(nt.verbose is not None for nt in got.top_non_target_diags)
+    finally:
+        corpus.close()
+
+
+def test_not_evaluate_query_populates_verbose_by_default(vec_db: Path) -> None:
+    corpus = sh_benchmark.LoadedCorpus(
+        vec_db, load_vectors=True, embed_fn=lambda _: [1.0, 0.0, 0.0, 0.0]
+    )
+    try:
+        case = sh_benchmark.BenchmarkCase(query="rnaseq", targets=("star",))
+        got = sh_benchmark.evaluate_query(
+            corpus, case, sh_benchmark.RankParams(), top_k=5
+        )
+        assert got.pool_stats is None
+        assert all(d.verbose is None for d in got.target_diags)
+        assert all(nt.verbose is None for nt in got.top_non_target_diags)
+    finally:
+        corpus.close()
+
+
+def test_render_report_and_markdown_verbose_output(vec_db: Path) -> None:
+    corpus = sh_benchmark.LoadedCorpus(
+        vec_db, load_vectors=True, embed_fn=lambda _: [1.0, 0.0, 0.0, 0.0]
+    )
+    try:
+        case = sh_benchmark.BenchmarkCase(
+            query="rnaseq reads", targets=("star", "salmon")
+        )
+        params = sh_benchmark.RankParams(rrf_k=40)
+        got = sh_benchmark.evaluate_query(
+            corpus, case, params, top_k=5, verbose=True
+        )
+
+        console = Console(record=True, width=160, height=50)
+        sh_benchmark.render_report(
+            [got], top_k=5, params=params, verbose=True, console=console
+        )
+        rendered = console.export_text()
+        assert "Active Parameters" in rendered
+        assert "40 *" in rendered
+        assert "Pools:" in rendered
+        assert "Verbose Breakdown" in rendered
+        assert "Coverage" in rendered
+        assert "Matched Fields" in rendered
+        assert "Lexical Only Rank" in rendered
+        assert "RawLex" not in rendered
+        assert "Indexed DB Entries" not in rendered
+
+        md = sh_benchmark.render_markdown_report(
+            [got], top_k=5, params=params, verbose=True, db_path=vec_db
+        )
+        assert md.startswith("# Search Benchmark Report\n")
+        assert "## Active Parameters" in md
+        assert "`40` (override)" in md
+        assert "## Suite Summary (K=5)" in md
+        assert "### Verbose Breakdown" in md
+        assert "Coverage" in md
+        assert "Matched Fields" in md
+        assert "Lexical Only Rank" in md
+        assert "RawLex" not in md
+        assert "Indexed DB Entries" not in md
+        assert "Resolved" not in md
+        assert "| ---" in md
+        for tag in ("[green]", "[/green]", "[red]", "[dim]", "[yellow]"):
+            assert tag not in md
+    finally:
+        corpus.close()
+
+
+def test_main_format_and_out_extension_inference(
+    vec_db: Path, tmp_path: Path
+) -> None:
+    md_out = tmp_path / "report.md"
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        sh_benchmark.main(
+            [
+                "--db",
+                str(vec_db),
+                "--no-semantic",
+                "--query",
+                "rnaseq",
+                "--targets",
+                "star",
+                "--verbose",
+                "--format",
+                "markdown",
+                "--out",
+                str(md_out),
+            ]
+        )
+    stdout_md = buf.getvalue()
+    assert md_out.is_file()
+    assert md_out.read_text(encoding="utf-8") == stdout_md
+    assert stdout_md.startswith("# Search Benchmark Report\n")
+    assert "### Verbose Breakdown" in stdout_md
+
+    json_out = tmp_path / "report.json"
+    buf_term = io.StringIO()
+    with contextlib.redirect_stdout(buf_term):
+        sh_benchmark.main(
+            [
+                "--db",
+                str(vec_db),
+                "--no-semantic",
+                "--query",
+                "rnaseq",
+                "--targets",
+                "star",
+                "--verbose",
+                "--out",
+                str(json_out),
+            ]
+        )
+    payload = json.loads(json_out.read_text(encoding="utf-8"))
+    assert payload["queries"][0]["pool_stats"] is not None
+    assert payload["queries"][0]["target_diags"][0]["verbose"] is not None

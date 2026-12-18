@@ -24,8 +24,10 @@ uv run python -m shelley.scripts.benchmark_search [options]
 | `--no-semantic` | flag | off | Lexical search only |
 | `--semantic-only`, `--no-lexical` | flag | off | Semantic search only. Cannot be combined with `--no-semantic` or `--sweep` |
 | `--sweep` | flag | off | Evaluate the [sweep grid](#sweep-grid) instead of printing a report. Requires embeddings |
+| `-v`, `--verbose` | flag | off | Show active parameters, pool boundaries and FTS5/RRF/boost breakdowns |
+| `--format` | `terminal`, `markdown`, `json` | `terminal` | Stdout report format (defaults to `json` when `--json` is set) |
 | `--json` | flag | off | Print JSON instead of tables. With `--sweep`, prints the best 20 combinations |
-| `--out` | path | — | Also write the JSON to a file. With `--sweep`, writes every combination |
+| `--out` | path | — | Write the report to a file (Markdown for `.md`/`.markdown`, JSON otherwise). With `--sweep`, writes every combination |
 
 Without `shelley[embeddings]`, the benchmark runs lexical search only.
 
@@ -77,7 +79,8 @@ JSON, all others as YAML.
 One column per search mode, each showing the tool and its score. Hybrid runs show both
 `Hybrid RRF (no adopt)` (without the adoption boost) and `Hybrid RRF (+adopt)` (with
 the citation and version boost applied). The line above it, `FTS5 clauses`, lists the
-query after stopword removal and synonym expansion. Targets are green.
+query after stopword removal and synonym expansion. Targets are green in terminal output
+and bold in Markdown.
 
 ### Target tool diagnostics
 
@@ -100,6 +103,25 @@ Lists the tools from the resulting top `K` that are not already in the target li
 using the same columns as [Target tool diagnostics](#target-tool-diagnostics) (without
 `Diagnosis`). Omitted when every top `K` result is already a target or when there are no
 results.
+
+### Verbose breakdown
+
+Enabled with `-v` / `--verbose`. Adds an `Active Parameters` table at the start of the
+report (marking non-default values), a `Pools` line per query (lexical and semantic
+candidate-pool counts, similarity floor and lowest similarity inside the semantic pool)
+and a `Verbose Breakdown` table for each target and top non-target.
+
+| Column | Contents |
+|---|---|
+| `Role` | `target` (in top `K`), `target (MISS)` (outside top `K`) or `top-K` (non-target in the resulting top `K`) |
+| `Tool` | Tool `cvmfs_id` |
+| `Coverage` | Fraction of query FTS5 clauses matched (`m/M`) |
+| `Missed` | Query FTS5 clauses absent from the tool's indexed fields, or `—` |
+| `Matched Fields` | Indexed FTS5 fields that matched at least one clause (`name`, `id`, `edam_op`, `edam_topic`, `desc`), or `—` |
+| `Lexical Only Rank` | Unboosted lexical rank (`apply_popularity=False`) fed into hybrid RRF, with `√` / `×` for the lexical pool |
+| `SemGate` | Semantic pool gate outcome: `OK`, `OUTSIDE_POOL` (rank beyond `--candidate-pool`) or `BELOW_FLOOR` (cosine below floor) |
+| `RRF (lex+sem)` | Lexical and semantic additive terms of the unboosted RRF score (`w_lex/(k + r_lex) + w_sem/(k + r_sem)`) |
+| `Adopt (1+c+v)` | Adoption multiplier split into `1`, citation term (`c`) and version term (`v`) |
 
 ### Suite summary
 
@@ -161,11 +183,12 @@ Results are sorted by passing queries, then recall, MRR and NDCG.
 |---|---|
 | `db_path`, `index_meta` | The index used, and its build details |
 | `params`, `top_k` | The parameters of this run |
-| `queries` | One entry per query: clauses, top `K` per mode, target diagnostics, metrics and timings |
+| `queries` | One entry per query: clauses, top `K` per mode, target diagnostics, top-`K` non-target diagnostics, metrics and timings |
 | `summary` | Suite summary per mode |
 
-With `--sweep`, the output is instead a list of parameter combinations, each with its
-`summary`.
+With `--verbose`, each entry in `queries` also includes `pool_stats`, and each entry in
+`target_diags` and `top_non_target_diags` includes `verbose`. With `--sweep`, the output
+is instead a list of parameter combinations, each with its `summary`.
 
 ---
 
