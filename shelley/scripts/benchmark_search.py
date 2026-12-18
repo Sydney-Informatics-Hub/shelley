@@ -748,9 +748,9 @@ def evaluate_query(
             )
             if run_semantic:
                 if sem_in_pool:
-                    semantic_gate: Literal["OK", "BELOW_FLOOR", "OUTSIDE_POOL"] | None = (
-                        "OK"
-                    )
+                    semantic_gate: (
+                        Literal["OK", "BELOW_FLOOR", "OUTSIDE_POOL"] | None
+                    ) = "OK"
                 elif sem_item is None or sem_item.score < sem_floor:
                     semantic_gate = "BELOW_FLOOR"
                 else:
@@ -1188,7 +1188,9 @@ def _fmt_verbose_row(
     if has_lex:
         cells.extend(
             [
-                f"{v.clauses_matched}/{v.clauses_total}" if v.clauses_total > 0 else "—",
+                f"{v.clauses_matched}/{v.clauses_total}"
+                if v.clauses_total > 0
+                else "—",
                 ", ".join(v.missed_clauses) if v.missed_clauses else "—",
                 ", ".join(_FTS_FIELD_LABELS.get(f, f) for f in v.matched_fields)
                 if v.matched_fields
@@ -1584,7 +1586,9 @@ def render_markdown_report(
         timing = f" ({' | '.join(timing_parts)})" if timing_parts else ""
         lines.extend(["", f"## {res.query}{timing}"])
         if has_lex:
-            lines.extend(["", f"- FTS5 clauses: `{', '.join(res.clauses) or '(none)'}`"])
+            lines.extend(
+                ["", f"- FTS5 clauses: `{', '.join(res.clauses) or '(none)'}`"]
+            )
         if verbose and res.pool_stats is not None:
             pool_text = _fmt_pool_line(
                 res.pool_stats, params.candidate_pool if params is not None else None
@@ -1604,24 +1608,32 @@ def render_markdown_report(
             row = [f"#{i + 1}"]
             if has_lex:
                 lex_i = res.top_lexical[i] if i < len(res.top_lexical) else None
-                row.append(_fmt_item(lex_i, resolved_set, styled=False, bold_target=True))
+                row.append(
+                    _fmt_item(lex_i, resolved_set, styled=False, bold_target=True)
+                )
             if has_sem:
                 sem_i = res.top_semantic[i] if i < len(res.top_semantic) else None
-                row.append(_fmt_item(sem_i, resolved_set, styled=False, bold_target=True))
+                row.append(
+                    _fmt_item(sem_i, resolved_set, styled=False, bold_target=True)
+                )
             if has_hyb:
                 base_i = res.top_base_rrf[i] if i < len(res.top_base_rrf) else None
                 row.append(
                     _fmt_item(base_i, resolved_set, styled=False, bold_target=True)
                 )
                 hyb_i = res.top_hybrid[i] if i < len(res.top_hybrid) else None
-                row.append(_fmt_item(hyb_i, resolved_set, styled=False, bold_target=True))
+                row.append(
+                    _fmt_item(hyb_i, resolved_set, styled=False, bold_target=True)
+                )
             top_rows.append(row)
         lines.extend(
             [
                 "",
                 f"### Top-{top_k} Comparison",
                 "",
-                _md_table(top_headers, top_rows, ["right"] + ["left"] * (len(top_headers) - 1)),
+                _md_table(
+                    top_headers, top_rows, ["right"] + ["left"] * (len(top_headers) - 1)
+                ),
             ]
         )
 
@@ -1713,9 +1725,7 @@ def render_markdown_report(
     return "\n".join(lines).rstrip() + "\n"
 
 
-def render_sweep_markdown(
-    rows: list[SweepRow], top_k: int, *, limit: int = 10
-) -> str:
+def render_sweep_markdown(rows: list[SweepRow], top_k: int, *, limit: int = 10) -> str:
     """Render top parameter sweep configurations as GitHub-Flavored Markdown."""
     shown = rows[:limit]
     headers = [
@@ -2007,9 +2017,7 @@ def main(argv: list[str] | None = None) -> None:
     include_lexical = args.mode != "semantic"
     include_semantic = args.mode != "lexical"
     stdout_format = args.output_format
-    out_is_md = (
-        args.out is not None and args.out.suffix.lower() in {".md", ".markdown"}
-    )
+    out_is_md = args.out is not None and args.out.suffix.lower() in {".md", ".markdown"}
 
     try:
         bm25_weights = _parse_bm25_weights(args.bm25_weights)
@@ -2096,9 +2104,7 @@ def main(argv: list[str] | None = None) -> None:
             )
             for case in cases
         ]
-        need_json = stdout_format == "json" or (
-            args.out is not None and not out_is_md
-        )
+        need_json = stdout_format == "json" or (args.out is not None and not out_is_md)
         need_md = stdout_format == "markdown" or out_is_md
         payload = (
             build_json_payload(corpus, params, args.top_k, results)

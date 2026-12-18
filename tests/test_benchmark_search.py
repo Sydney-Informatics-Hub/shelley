@@ -801,9 +801,7 @@ def test_not_render_report_shows_non_target_table_when_all_top_k_are_targets(
         vec_db, load_vectors=True, embed_fn=lambda _: [1.0, 0.0, 0.0, 0.0]
     )
     try:
-        case = sh_benchmark.BenchmarkCase(
-            query="rnaseq", targets=("star", "salmon")
-        )
+        case = sh_benchmark.BenchmarkCase(query="rnaseq", targets=("star", "salmon"))
         hyb_got = sh_benchmark.evaluate_query(
             corpus, case, sh_benchmark.RankParams(), top_k=2
         )
@@ -867,9 +865,7 @@ def test_evaluate_query_verbose_populates_breakdowns_and_exact_identities(
             query="rnaseq quantification", targets=("star", "salmon")
         )
         params = sh_benchmark.RankParams(rrf_k=40)
-        got = sh_benchmark.evaluate_query(
-            corpus, case, params, top_k=5, verbose=True
-        )
+        got = sh_benchmark.evaluate_query(corpus, case, params, top_k=5, verbose=True)
         assert got.pool_stats is not None
         assert got.pool_stats.lexical_pool_size == 2
         assert got.pool_stats.semantic_pool_size == 2
@@ -905,9 +901,7 @@ def test_evaluate_query_verbose_populates_breakdowns_and_exact_identities(
                 == pytest.approx(d.base_rrf_score, rel=1e-6)
             )
             assert (
-                1.0
-                + d.verbose.citation_boost_part
-                + d.verbose.version_boost_part
+                1.0 + d.verbose.citation_boost_part + d.verbose.version_boost_part
                 == pytest.approx(d.adoption_boost, rel=1e-6)
             )
 
@@ -941,9 +935,7 @@ def test_render_report_and_markdown_verbose_output(vec_db: Path) -> None:
             query="rnaseq reads", targets=("star", "salmon")
         )
         params = sh_benchmark.RankParams(rrf_k=40)
-        got = sh_benchmark.evaluate_query(
-            corpus, case, params, top_k=5, verbose=True
-        )
+        got = sh_benchmark.evaluate_query(corpus, case, params, top_k=5, verbose=True)
 
         console = Console(record=True, width=160, height=50)
         sh_benchmark.render_report(
@@ -981,9 +973,7 @@ def test_render_report_and_markdown_verbose_output(vec_db: Path) -> None:
         corpus.close()
 
 
-def test_main_format_and_out_extension_inference(
-    vec_db: Path, tmp_path: Path
-) -> None:
+def test_main_format_and_out_extension_inference(vec_db: Path, tmp_path: Path) -> None:
     md_out = tmp_path / "report.md"
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
