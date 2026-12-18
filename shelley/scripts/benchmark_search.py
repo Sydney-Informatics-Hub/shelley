@@ -18,7 +18,7 @@ import sqlite3
 import sys
 import time
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, fields, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -31,6 +31,7 @@ from rich.table import Table
 from shelley.search.embeddings import (
     HybridConfig,
     HybridSearchEngine,
+    compute_adoption_boost,
     embeddings_available,
     fuse_rrf,
 )
@@ -44,7 +45,7 @@ from shelley.search.sqlite_source import (
     build_fts_clauses,
     normalise_query,
 )
-from shelley.utils.style import STATUS
+from shelley.utils.style import MORE_ABOVE, MORE_BELOW, STATUS
 
 FailureReason = Literal[
     "PASS",
@@ -55,6 +56,15 @@ FailureReason = Literal[
     "BOTH_OUTSIDE_POOL",
     "OUTRANKED_IN_RRF",
 ]
+
+_FTS_FIELDS: tuple[tuple[str, str], ...] = (
+    ("name", "name"),
+    ("cvmfs_id", "id"),
+    ("edam_operations", "edam_op"),
+    ("edam_topics", "edam_topic"),
+    ("description", "desc"),
+)
+_FTS_FIELD_LABELS: dict[str, str] = dict(_FTS_FIELDS)
 
 
 @dataclass(frozen=True)
@@ -155,9 +165,61 @@ class TargetToolDiag:
     semantic_rank: int | None
     semantic_cosine: float | None
     semantic_in_pool: bool
+    base_rrf_rank: int | None
+    base_rrf_score: float | None
+    adoption_boost: float | None
     hybrid_rank: int | None
     hybrid_score: float | None
     failure_reason: FailureReason
+    verbose: ToolVerboseDetail | None = None
+
+
+@dataclass(frozen=True)
+class TopToolDiag:
+    """Per-tool diagnostic row for a non-target tool in the resulting top-K."""
+
+    cvmfs_id: str
+    citation_count: int
+    version_count: int
+    lexical_rank: int | None
+    lexical_score: float | None
+    lexical_in_pool: bool
+    semantic_rank: int | None
+    semantic_cosine: float | None
+    semantic_in_pool: bool
+    base_rrf_rank: int | None
+    base_rrf_score: float | None
+    adoption_boost: float | None
+    hybrid_rank: int | None
+    hybrid_score: float | None
+    verbose: ToolVerboseDetail | None = None
+
+
+@dataclass(frozen=True)
+class ToolVerboseDetail:
+    """Extended per-tool diagnostics populated when ``--verbose`` is set."""
+
+    clauses_matched: int
+    clauses_total: int
+    missed_clauses: tuple[str, ...]
+    matched_fields: tuple[str, ...]
+    raw_lexical_rank: int | None
+    raw_lexical_in_pool: bool
+    semantic_gate: Literal["OK", "BELOW_FLOOR", "OUTSIDE_POOL"] | None
+    rrf_lex_contribution: float | None
+    rrf_sem_contribution: float | None
+    citation_boost_part: float | None
+    version_boost_part: float | None
+
+
+@dataclass(frozen=True)
+class PoolStats:
+    """Candidate-pool sizes and semantic cutoff boundary for one query."""
+
+    lexical_pool_size: int | None
+    semantic_pool_size: int | None
+    semantic_floor: float | None
+    semantic_pool_cutoff: float | None
 
 
 @dataclass(frozen=True)
@@ -180,14 +242,18 @@ class QueryBenchmarkResult:
     clauses: tuple[str, ...]
     top_lexical: tuple[RankedItem, ...]
     top_semantic: tuple[RankedItem, ...]
+    top_base_rrf: tuple[RankedItem, ...]
     top_hybrid: tuple[RankedItem, ...]
     target_diags: tuple[TargetToolDiag, ...]
+    top_non_target_diags: tuple[TopToolDiag, ...]
     lexical_metrics: ModeMetrics | None
     semantic_metrics: ModeMetrics | None
+    base_rrf_metrics: ModeMetrics | None
     hybrid_metrics: ModeMetrics | None
     lexical_ms: float | None
     semantic_ms: float | None
     hybrid_ms: float | None
+    pool_stats: PoolStats | None = None
 
 
 @dataclass(frozen=True)
@@ -530,6 +596,37 @@ def _resolve_target(corpus: LoadedCorpus, target: str) -> ToolRecord | None:
     return None
 
 
+def _inspect_fts_match(
+    corpus: LoadedCorpus, rowid: int, clauses: list[str]
+) -> tuple[int, tuple[str, ...], tuple[str, ...]]:
+    """Return ``(matched_count, missed_clauses, matched_fields)`` for one tool."""
+    if not clauses:
+        return 0, (), ()
+    conn = corpus.index._connect()
+    matched_count = 0
+    missed: list[str] = []
+    for cl in clauses:
+        row = conn.execute(
+            "SELECT 1 FROM tools_fts WHERE rowid = ? AND tools_fts MATCH ?",
+            (rowid, cl),
+        ).fetchone()
+        if row is not None:
+            matched_count += 1
+        else:
+            missed.append(cl)
+    matched_fields: list[str] = []
+    if matched_count > 0:
+        combined = " OR ".join(clauses)
+        for col, _ in _FTS_FIELDS:
+            row = conn.execute(
+                "SELECT 1 FROM tools_fts WHERE rowid = ? AND tools_fts MATCH ?",
+                (rowid, f"{col} : ({combined})"),
+            ).fetchone()
+            if row is not None:
+                matched_fields.append(col)
+    return matched_count, tuple(missed), tuple(matched_fields)
+
+
 def evaluate_query(
     corpus: LoadedCorpus,
     case: BenchmarkCase,
@@ -538,6 +635,7 @@ def evaluate_query(
     top_k: int = 5,
     include_lexical: bool = True,
     include_semantic: bool = True,
+    verbose: bool = False,
 ) -> QueryBenchmarkResult:
     """Evaluate a single ``BenchmarkCase`` across Lexical, Semantic, and Hybrid."""
     clauses: list[str] = []
@@ -550,10 +648,13 @@ def evaluate_query(
 
     run_semantic = include_semantic and corpus.has_semantic
     run_hybrid = include_lexical and run_semantic
+    hybrid_lexical_ranked: list[RankedItem] = []
     semantic_ranked: list[RankedItem] = []
+    base_rrf_ranked: list[RankedItem] = []
     hybrid_ranked: list[RankedItem] = []
     semantic_ms: float | None = None
     hybrid_ms: float | None = None
+    hybrid_cfg = params.to_hybrid_config()
 
     if run_semantic:
         t1 = time.perf_counter()
@@ -569,13 +670,156 @@ def evaluate_query(
             corpus, hybrid_lexical_ranked, semantic_ranked, params
         )
         hybrid_ms = (time.perf_counter() - t2) * 1000.0
+        base_params = replace(params, citation_beta=0.0, version_gamma=0.0)
+        base_rrf_ranked = rank_hybrid(
+            corpus, hybrid_lexical_ranked, semantic_ranked, base_params
+        )
 
     lex_map = {item.cvmfs_id: item for item in lexical_ranked}
+    raw_lex_map = (
+        {item.cvmfs_id: item for item in hybrid_lexical_ranked} if run_hybrid else {}
+    )
     sem_map = {item.cvmfs_id: item for item in semantic_ranked}
+    base_rrf_map = {item.cvmfs_id: item for item in base_rrf_ranked}
     hyb_map = {item.cvmfs_id: item for item in hybrid_ranked}
 
     resolved_targets: set[str] = set()
     diags: list[TargetToolDiag] = []
+    sem_floor = (
+        params.min_similarity
+        if lexical_ranked
+        else max(params.min_similarity, params.semantic_only_min_similarity)
+    )
+
+    pool_stats: PoolStats | None = None
+    if verbose:
+        lex_source = hybrid_lexical_ranked if run_hybrid else lexical_ranked
+        lexical_pool_size = (
+            min(len(lex_source), params.candidate_pool) if include_lexical else None
+        )
+        if run_semantic:
+            sem_pool = [item for item in semantic_ranked if item.score >= sem_floor][
+                : params.candidate_pool
+            ]
+            semantic_pool_size: int | None = len(sem_pool)
+            semantic_floor_val: float | None = sem_floor
+            semantic_pool_cutoff: float | None = (
+                sem_pool[-1].score if sem_pool else None
+            )
+        else:
+            semantic_pool_size = None
+            semantic_floor_val = None
+            semantic_pool_cutoff = None
+        pool_stats = PoolStats(
+            lexical_pool_size=lexical_pool_size,
+            semantic_pool_size=semantic_pool_size,
+            semantic_floor=semantic_floor_val,
+            semantic_pool_cutoff=semantic_pool_cutoff,
+        )
+
+    def _tool_metrics(rec: ToolRecord) -> dict[str, Any]:
+        lex_item = lex_map.get(rec.cvmfs_id)
+        sem_item = sem_map.get(rec.cvmfs_id)
+        base_item = base_rrf_map.get(rec.cvmfs_id)
+        hyb_item = hyb_map.get(rec.cvmfs_id)
+        lex_rank = lex_item.rank if lex_item is not None else None
+        sem_rank = sem_item.rank if sem_item is not None else None
+        sem_in_pool = (
+            sem_item is not None
+            and sem_item.score >= sem_floor
+            and sem_item.rank <= params.candidate_pool
+        )
+        verbose_detail: ToolVerboseDetail | None = None
+        if verbose:
+            if include_lexical:
+                clauses_matched, missed_clauses, matched_fields = _inspect_fts_match(
+                    corpus, rec.rowid, clauses
+                )
+                clauses_total = len(clauses)
+            else:
+                clauses_matched, missed_clauses, matched_fields = 0, (), ()
+                clauses_total = 0
+
+            raw_lex_item = raw_lex_map.get(rec.cvmfs_id) if run_hybrid else None
+            raw_lexical_rank = raw_lex_item.rank if raw_lex_item is not None else None
+            raw_lexical_in_pool = (
+                raw_lexical_rank is not None
+                and raw_lexical_rank <= params.candidate_pool
+            )
+            if run_semantic:
+                if sem_in_pool:
+                    semantic_gate: (
+                        Literal["OK", "BELOW_FLOOR", "OUTSIDE_POOL"] | None
+                    ) = "OK"
+                elif sem_item is None or sem_item.score < sem_floor:
+                    semantic_gate = "BELOW_FLOOR"
+                else:
+                    semantic_gate = "OUTSIDE_POOL"
+            else:
+                semantic_gate = None
+
+            if run_hybrid and base_item is not None:
+                rrf_lex_contribution: float | None = (
+                    params.lex_weight / (params.rrf_k + raw_lexical_rank)
+                    if raw_lexical_in_pool and raw_lexical_rank is not None
+                    else 0.0
+                )
+                rrf_sem_contribution: float | None = (
+                    params.sem_weight / (params.rrf_k + sem_rank)
+                    if sem_in_pool and sem_rank is not None
+                    else 0.0
+                )
+            else:
+                rrf_lex_contribution = None
+                rrf_sem_contribution = None
+
+            if run_hybrid:
+                citation_boost_part: float | None = params.citation_beta * math.log10(
+                    1 + max(0, rec.citation_count)
+                )
+                version_boost_part: float | None = params.version_gamma * math.log10(
+                    1 + max(0, rec.version_count)
+                )
+            else:
+                citation_boost_part = None
+                version_boost_part = None
+
+            verbose_detail = ToolVerboseDetail(
+                clauses_matched=clauses_matched,
+                clauses_total=clauses_total,
+                missed_clauses=missed_clauses,
+                matched_fields=matched_fields,
+                raw_lexical_rank=raw_lexical_rank,
+                raw_lexical_in_pool=raw_lexical_in_pool,
+                semantic_gate=semantic_gate,
+                rrf_lex_contribution=rrf_lex_contribution,
+                rrf_sem_contribution=rrf_sem_contribution,
+                citation_boost_part=citation_boost_part,
+                version_boost_part=version_boost_part,
+            )
+        return {
+            "citation_count": rec.citation_count,
+            "version_count": rec.version_count,
+            "lexical_rank": lex_rank,
+            "lexical_score": lex_item.score if lex_item is not None else None,
+            "lexical_in_pool": lex_rank is not None
+            and lex_rank <= params.candidate_pool,
+            "semantic_rank": sem_rank,
+            "semantic_cosine": sem_item.score if sem_item is not None else None,
+            "semantic_in_pool": sem_in_pool,
+            "base_rrf_rank": base_item.rank if base_item is not None else None,
+            "base_rrf_score": base_item.score if base_item is not None else None,
+            "adoption_boost": (
+                compute_adoption_boost(
+                    rec.citation_count, rec.version_count, hybrid_cfg
+                )
+                if run_hybrid
+                else None
+            ),
+            "hybrid_rank": hyb_item.rank if hyb_item is not None else None,
+            "hybrid_score": hyb_item.score if hyb_item is not None else None,
+            "verbose": verbose_detail,
+        }
 
     for req_target in case.targets:
         rec = _resolve_target(corpus, req_target)
@@ -593,6 +837,9 @@ def evaluate_query(
                     semantic_rank=None,
                     semantic_cosine=None,
                     semantic_in_pool=False,
+                    base_rrf_rank=None,
+                    base_rrf_score=None,
+                    adoption_boost=None,
                     hybrid_rank=None,
                     hybrid_score=None,
                     failure_reason="NOT_IN_INDEX",
@@ -601,33 +848,14 @@ def evaluate_query(
             continue
 
         resolved_targets.add(rec.cvmfs_id)
-        lex_item = lex_map.get(rec.cvmfs_id)
-        sem_item = sem_map.get(rec.cvmfs_id)
-        hyb_item = hyb_map.get(rec.cvmfs_id)
-
-        lex_rank = lex_item.rank if lex_item is not None else None
-        sem_rank = sem_item.rank if sem_item is not None else None
-        hyb_rank = hyb_item.rank if hyb_item is not None else None
-
-        lex_in_pool = lex_rank is not None and lex_rank <= params.candidate_pool
-        sem_floor = (
-            params.min_similarity
-            if lexical_ranked
-            else max(params.min_similarity, params.semantic_only_min_similarity)
-        )
-        sem_in_pool = (
-            sem_item is not None
-            and sem_item.score >= sem_floor
-            and sem_item.rank <= params.candidate_pool
-        )
-
+        metrics = _tool_metrics(rec)
         reason = classify_target_miss(
             in_index=True,
-            lexical_rank=lex_rank,
-            lexical_in_pool=lex_in_pool,
-            semantic_rank=sem_rank,
-            semantic_in_pool=sem_in_pool,
-            hybrid_rank=hyb_rank,
+            lexical_rank=metrics["lexical_rank"],
+            lexical_in_pool=metrics["lexical_in_pool"],
+            semantic_rank=metrics["semantic_rank"],
+            semantic_in_pool=metrics["semantic_in_pool"],
+            hybrid_rank=metrics["hybrid_rank"],
             top_k=top_k,
             has_semantic=run_semantic,
             has_lexical=include_lexical,
@@ -637,19 +865,27 @@ def evaluate_query(
                 requested_target=req_target,
                 cvmfs_id=rec.cvmfs_id,
                 in_index=True,
-                citation_count=rec.citation_count,
-                version_count=rec.version_count,
-                lexical_rank=lex_rank,
-                lexical_score=lex_item.score if lex_item is not None else None,
-                lexical_in_pool=lex_in_pool,
-                semantic_rank=sem_rank,
-                semantic_cosine=sem_item.score if sem_item is not None else None,
-                semantic_in_pool=sem_in_pool,
-                hybrid_rank=hyb_rank,
-                hybrid_score=hyb_item.score if hyb_item is not None else None,
                 failure_reason=reason,
+                **metrics,
             )
         )
+
+    if run_hybrid:
+        primary_top = hybrid_ranked[:top_k]
+    elif run_semantic:
+        primary_top = semantic_ranked[:top_k]
+    else:
+        primary_top = lexical_ranked[:top_k]
+
+    non_target_diags = [
+        TopToolDiag(
+            cvmfs_id=rec.cvmfs_id,
+            **_tool_metrics(rec),
+        )
+        for item in primary_top
+        if item.cvmfs_id not in resolved_targets
+        and (rec := corpus.tools_by_rowid.get(item.rowid)) is not None
+    ]
 
     lex_metrics = (
         compute_metrics(lexical_ranked, resolved_targets, top_k)
@@ -659,6 +895,11 @@ def evaluate_query(
     sem_metrics = (
         compute_metrics(semantic_ranked, resolved_targets, top_k)
         if run_semantic
+        else None
+    )
+    base_rrf_metrics = (
+        compute_metrics(base_rrf_ranked, resolved_targets, top_k)
+        if run_hybrid
         else None
     )
     hyb_metrics = (
@@ -672,19 +913,24 @@ def evaluate_query(
         clauses=tuple(clauses),
         top_lexical=tuple(lexical_ranked[:top_k]),
         top_semantic=tuple(semantic_ranked[:top_k]),
+        top_base_rrf=tuple(base_rrf_ranked[:top_k]),
         top_hybrid=tuple(hybrid_ranked[:top_k]),
         target_diags=tuple(diags),
+        top_non_target_diags=tuple(non_target_diags),
         lexical_metrics=lex_metrics,
         semantic_metrics=sem_metrics,
+        base_rrf_metrics=base_rrf_metrics,
         hybrid_metrics=hyb_metrics,
         lexical_ms=lexical_ms,
         semantic_ms=semantic_ms,
         hybrid_ms=hybrid_ms,
+        pool_stats=pool_stats,
     )
 
 
 def summarize_suite(
-    results: list[QueryBenchmarkResult], mode: Literal["lexical", "semantic", "hybrid"]
+    results: list[QueryBenchmarkResult],
+    mode: Literal["lexical", "semantic", "base_rrf", "hybrid"],
 ) -> SuiteSummary | None:
     """Aggregate mean IR metrics across a suite for one ranking mode."""
     metrics_list: list[tuple[ModeMetrics, int]] = []
@@ -693,6 +939,8 @@ def summarize_suite(
             m: ModeMetrics | None = res.lexical_metrics
         elif mode == "semantic":
             m = res.semantic_metrics
+        elif mode == "base_rrf":
+            m = res.base_rrf_metrics
         else:
             m = res.hybrid_metrics
         if m is None:
@@ -814,12 +1062,21 @@ def run_sweep(
     return rows
 
 
-def _fmt_item(item: RankedItem | None, targets: set[str]) -> str:
+def _fmt_item(
+    item: RankedItem | None,
+    targets: set[str],
+    *,
+    styled: bool = True,
+    bold_target: bool = False,
+) -> str:
     if item is None:
         return "—"
     label = f"{item.cvmfs_id} ({item.score:.3f})"
     if item.cvmfs_id in targets:
-        return f"[green]{label}[/green]"
+        if styled:
+            return f"[green]{label}[/green]"
+        if bold_target:
+            return f"**{label}**"
     return label
 
 
@@ -830,14 +1087,259 @@ def _fmt_rank(rank: int | None, in_pool: bool) -> str:
     return f"#{rank} {mark}"
 
 
+def _fmt_adoption(
+    boost: float | None,
+    base_rank: int | None,
+    hybrid_rank: int | None,
+    *,
+    styled: bool = True,
+) -> str:
+    if boost is None:
+        return "—"
+    mult = f"{boost:.2f}×"
+    if base_rank is None or hybrid_rank is None:
+        return mult
+    delta = base_rank - hybrid_rank
+    if not styled:
+        if delta > 0:
+            return f"{mult} {MORE_ABOVE}{delta}"
+        if delta < 0:
+            return f"{mult} {MORE_BELOW}{-delta}"
+        return f"{mult} ="
+    if delta > 0:
+        return f"{mult} [green]{MORE_ABOVE}{delta}[/green]"
+    if delta < 0:
+        return f"{mult} [red]{MORE_BELOW}{-delta}[/red]"
+    return f"{mult} [dim]=[/dim]"
+
+
+def _fmt_target_tool(diag: TargetToolDiag) -> str:
+    if diag.cvmfs_id is None:
+        return diag.requested_target
+    if diag.cvmfs_id.lower() != diag.requested_target.strip().lower():
+        return f"{diag.requested_target} ({diag.cvmfs_id})"
+    return diag.cvmfs_id
+
+
+def _fmt_param_val(val: Any) -> str:
+    if isinstance(val, tuple):
+        return ",".join(str(x) for x in val)
+    return str(val)
+
+
+def _fmt_active_params(params: RankParams) -> list[tuple[str, str, str, bool]]:
+    """Return ``(field_name, value_str, default_str, is_override)`` rows."""
+    defaults = RankParams()
+    rows: list[tuple[str, str, str, bool]] = []
+    for f in fields(RankParams):
+        val = getattr(params, f.name)
+        dflt = getattr(defaults, f.name)
+        rows.append((f.name, _fmt_param_val(val), _fmt_param_val(dflt), val != dflt))
+    return rows
+
+
+def _fmt_pool_line(stats: PoolStats, candidate_pool: int | None) -> str:
+    """Format candidate-pool sizes and semantic cutoff boundary as one line."""
+    parts: list[str] = []
+    cap = f"/{candidate_pool}" if candidate_pool is not None else ""
+    if stats.lexical_pool_size is not None:
+        parts.append(f"lex {stats.lexical_pool_size}{cap}")
+    if stats.semantic_pool_size is not None:
+        sem_desc = f"sem {stats.semantic_pool_size}{cap}"
+        bounds: list[str] = []
+        if stats.semantic_floor is not None:
+            bounds.append(f"floor {stats.semantic_floor:.2f}")
+        if stats.semantic_pool_cutoff is not None:
+            bounds.append(f"cutoff {stats.semantic_pool_cutoff:.3f}")
+        if bounds:
+            sem_desc += f" ({', '.join(bounds)})"
+        parts.append(sem_desc)
+    return " | ".join(parts)
+
+
+_VERBOSE_RIGHT_ALIGNED: frozenset[str] = frozenset(
+    {"Coverage", "Lexical Only Rank", "RRF (lex+sem)", "Adopt (1+c+v)"}
+)
+
+
+def _verbose_headers(*, has_lex: bool, has_sem: bool, has_hyb: bool) -> list[str]:
+    headers = ["Role", "Tool"]
+    if has_lex:
+        headers.extend(["Coverage", "Missed", "Matched Fields"])
+    if has_hyb:
+        headers.append("Lexical Only Rank")
+    if has_sem:
+        headers.append("SemGate")
+    if has_hyb:
+        headers.extend(["RRF (lex+sem)", "Adopt (1+c+v)"])
+    return headers
+
+
+def _fmt_verbose_row(
+    role: str,
+    cvmfs_id: str,
+    v: ToolVerboseDetail,
+    *,
+    has_lex: bool,
+    has_sem: bool,
+    has_hyb: bool,
+) -> list[str]:
+    cells = [role, cvmfs_id]
+    if has_lex:
+        cells.extend(
+            [
+                f"{v.clauses_matched}/{v.clauses_total}"
+                if v.clauses_total > 0
+                else "—",
+                ", ".join(v.missed_clauses) if v.missed_clauses else "—",
+                ", ".join(_FTS_FIELD_LABELS.get(f, f) for f in v.matched_fields)
+                if v.matched_fields
+                else "—",
+            ]
+        )
+    if has_hyb:
+        cells.append(_fmt_rank(v.raw_lexical_rank, v.raw_lexical_in_pool))
+    if has_sem:
+        cells.append(v.semantic_gate or "—")
+    if has_hyb:
+        cells.extend(
+            [
+                f"{v.rrf_lex_contribution:.4f}+{v.rrf_sem_contribution:.4f}"
+                if v.rrf_lex_contribution is not None
+                and v.rrf_sem_contribution is not None
+                else "—",
+                f"1+{v.citation_boost_part:.2f}c+{v.version_boost_part:.2f}v"
+                if v.citation_boost_part is not None
+                and v.version_boost_part is not None
+                else "—",
+            ]
+        )
+    return cells
+
+
+def _collect_verbose_entries(
+    res: QueryBenchmarkResult, top_k: int
+) -> list[tuple[str, str, ToolVerboseDetail]]:
+    entries: list[tuple[str, str, ToolVerboseDetail]] = []
+    for d in res.target_diags:
+        if d.verbose is not None and d.cvmfs_id is not None:
+            role = "target" if d.failure_reason == "PASS" else "target (MISS)"
+            entries.append((role, d.cvmfs_id, d.verbose))
+    for nt in res.top_non_target_diags:
+        if nt.verbose is not None:
+            entries.append((f"top-{top_k}", nt.cvmfs_id, nt.verbose))
+    return entries
+
+
+def _add_diag_metric_columns(
+    table: Table, *, has_lex: bool, has_sem: bool, has_hyb: bool
+) -> None:
+    """Append shared diagnostic metric columns (Cites..RRFSc) to a Rich table."""
+    table.add_column("Cites", justify="right", no_wrap=True)
+    table.add_column("Vers", justify="right", no_wrap=True)
+    if has_lex:
+        table.add_column("Lex", justify="right", no_wrap=True)
+        table.add_column("LexSc", justify="right", no_wrap=True)
+    if has_sem:
+        table.add_column("Sem", justify="right", no_wrap=True)
+        table.add_column("Cos", justify="right", no_wrap=True)
+    if has_hyb:
+        table.add_column("Adopt", justify="right", no_wrap=True)
+        table.add_column("RRF", justify="right", no_wrap=True)
+        table.add_column("RRFSc", justify="right", no_wrap=True)
+
+
+def _diag_metric_headers(*, has_lex: bool, has_sem: bool, has_hyb: bool) -> list[str]:
+    headers = ["Cites", "Vers"]
+    if has_lex:
+        headers.extend(["Lex", "LexSc"])
+    if has_sem:
+        headers.extend(["Sem", "Cos"])
+    if has_hyb:
+        headers.extend(["Adopt", "RRF", "RRFSc"])
+    return headers
+
+
+def _diag_metric_cells(
+    diag: TargetToolDiag | TopToolDiag,
+    *,
+    in_index: bool,
+    has_lex: bool,
+    has_sem: bool,
+    has_hyb: bool,
+    styled: bool = True,
+) -> list[str]:
+    """Format shared diagnostic metric cells for a target or top non-target row."""
+    cells = [
+        str(diag.citation_count) if in_index else "—",
+        str(diag.version_count) if in_index else "—",
+    ]
+    if has_lex:
+        cells.extend(
+            [
+                _fmt_rank(diag.lexical_rank, diag.lexical_in_pool),
+                f"{diag.lexical_score:.3f}" if diag.lexical_score is not None else "—",
+            ]
+        )
+    if has_sem:
+        cells.extend(
+            [
+                _fmt_rank(diag.semantic_rank, diag.semantic_in_pool),
+                f"{diag.semantic_cosine:.3f}"
+                if diag.semantic_cosine is not None
+                else "—",
+            ]
+        )
+    if has_hyb:
+        cells.extend(
+            [
+                _fmt_adoption(
+                    diag.adoption_boost,
+                    diag.base_rrf_rank,
+                    diag.hybrid_rank,
+                    styled=styled,
+                ),
+                f"#{diag.hybrid_rank}" if diag.hybrid_rank is not None else "—",
+                f"{diag.hybrid_score:.4f}" if diag.hybrid_score is not None else "—",
+            ]
+        )
+    return cells
+
+
+_MODE_LABELS: dict[Literal["lexical", "semantic", "base_rrf", "hybrid"], str] = {
+    "lexical": "lexical",
+    "semantic": "semantic",
+    "base_rrf": "hybrid (no boost)",
+    "hybrid": "hybrid (+adopt)",
+}
+_SUMMARY_MODES: tuple[Literal["lexical", "semantic", "base_rrf", "hybrid"], ...] = (
+    "lexical",
+    "semantic",
+    "base_rrf",
+    "hybrid",
+)
+
+
 def render_report(
     results: list[QueryBenchmarkResult],
     top_k: int,
     *,
+    params: RankParams | None = None,
+    verbose: bool = False,
     console: Console | None = None,
 ) -> None:
     """Render side-by-side Top-K tables, target diagnostics, and suite summary."""
     out = console if console is not None else Console()
+
+    if verbose and params is not None:
+        param_table = Table(box=ROUNDED, title="Active Parameters")
+        param_table.add_column("Parameter", no_wrap=True)
+        param_table.add_column("Value")
+        param_table.add_column("Default")
+        for name, val_str, dflt_str, is_override in _fmt_active_params(params):
+            val_cell = f"[yellow]{val_str} *[/yellow]" if is_override else val_str
+            param_table.add_row(name, val_cell, dflt_str)
+        out.print(param_table)
 
     for res in results:
         resolved_set = {d.cvmfs_id for d in res.target_diags if d.cvmfs_id is not None}
@@ -856,6 +1358,12 @@ def render_report(
         out.print(Rule(f"[bold]{res.query}[/bold]  ({timing})"))
         if has_lex:
             out.print(f"[dim]FTS5 clauses: {', '.join(res.clauses) or '(none)'}[/dim]")
+        if verbose and res.pool_stats is not None:
+            pool_text = _fmt_pool_line(
+                res.pool_stats, params.candidate_pool if params is not None else None
+            )
+            if pool_text:
+                out.print(f"[dim]Pools: {pool_text}[/dim]")
 
         top_table = Table(box=ROUNDED, title=f"Top-{top_k} Comparison")
         top_table.add_column("Rank", justify="right", no_wrap=True)
@@ -864,7 +1372,8 @@ def render_report(
         if has_sem:
             top_table.add_column("Semantic (cos)")
         if has_hyb:
-            top_table.add_column("Hybrid RRF (score)")
+            top_table.add_column("Hybrid RRF (no adopt)")
+            top_table.add_column("Hybrid RRF (+adopt)")
 
         for i in range(top_k):
             top_cells = [f"#{i + 1}"]
@@ -875,63 +1384,88 @@ def render_report(
                 sem_i = res.top_semantic[i] if i < len(res.top_semantic) else None
                 top_cells.append(_fmt_item(sem_i, resolved_set))
             if has_hyb:
+                base_i = res.top_base_rrf[i] if i < len(res.top_base_rrf) else None
+                top_cells.append(_fmt_item(base_i, resolved_set))
                 hyb_i = res.top_hybrid[i] if i < len(res.top_hybrid) else None
                 top_cells.append(_fmt_item(hyb_i, resolved_set))
             top_table.add_row(*top_cells)
         out.print(top_table)
 
-        diag_table = Table(box=ROUNDED, title="Target Tool Diagnostics")
-        diag_table.add_column("Target")
-        diag_table.add_column("Resolved")
-        diag_table.add_column("Cites", justify="right", no_wrap=True)
-        diag_table.add_column("Vers", justify="right", no_wrap=True)
-        if has_lex:
-            diag_table.add_column("Lex", justify="right", no_wrap=True)
-            diag_table.add_column("LexSc", justify="right", no_wrap=True)
-        if has_sem:
-            diag_table.add_column("Sem", justify="right", no_wrap=True)
-            diag_table.add_column("Cos", justify="right", no_wrap=True)
-        if has_hyb:
-            diag_table.add_column("RRF", justify="right", no_wrap=True)
-            diag_table.add_column("RRFSc", justify="right", no_wrap=True)
+        diag_caption = (
+            f"Adopt: adoption boost multiplier (×) and rank shift vs unboosted RRF "
+            f"({MORE_ABOVE} up, {MORE_BELOW} down, = same); RRF/RRFSc include adoption boost"
+            if has_hyb
+            else None
+        )
+        diag_table = Table(
+            box=ROUNDED, title="Target Tool Diagnostics", caption=diag_caption
+        )
+        diag_table.add_column("Tool")
+        _add_diag_metric_columns(
+            diag_table, has_lex=has_lex, has_sem=has_sem, has_hyb=has_hyb
+        )
         diag_table.add_column("Diagnosis")
 
         for d in res.target_diags:
             reason_style = "green" if d.failure_reason == "PASS" else "yellow"
             row_cells = [
-                d.requested_target,
-                d.cvmfs_id or "—",
-                str(d.citation_count) if d.in_index else "—",
-                str(d.version_count) if d.in_index else "—",
+                _fmt_target_tool(d),
+                *_diag_metric_cells(
+                    d,
+                    in_index=d.in_index,
+                    has_lex=has_lex,
+                    has_sem=has_sem,
+                    has_hyb=has_hyb,
+                ),
+                f"[{reason_style}]{d.failure_reason}[/{reason_style}]",
             ]
-            if has_lex:
-                row_cells.extend(
-                    [
-                        _fmt_rank(d.lexical_rank, d.lexical_in_pool),
-                        f"{d.lexical_score:.3f}"
-                        if d.lexical_score is not None
-                        else "—",
-                    ]
-                )
-            if has_sem:
-                row_cells.extend(
-                    [
-                        _fmt_rank(d.semantic_rank, d.semantic_in_pool),
-                        f"{d.semantic_cosine:.3f}"
-                        if d.semantic_cosine is not None
-                        else "—",
-                    ]
-                )
-            if has_hyb:
-                row_cells.extend(
-                    [
-                        f"#{d.hybrid_rank}" if d.hybrid_rank is not None else "—",
-                        f"{d.hybrid_score:.4f}" if d.hybrid_score is not None else "—",
-                    ]
-                )
-            row_cells.append(f"[{reason_style}]{d.failure_reason}[/{reason_style}]")
             diag_table.add_row(*row_cells)
         out.print(diag_table)
+
+        if res.top_non_target_diags:
+            non_target_table = Table(
+                box=ROUNDED, title=f"Top-{top_k} Non-Target Diagnostics"
+            )
+            non_target_table.add_column("Tool")
+            _add_diag_metric_columns(
+                non_target_table, has_lex=has_lex, has_sem=has_sem, has_hyb=has_hyb
+            )
+            for nt in res.top_non_target_diags:
+                non_target_table.add_row(
+                    nt.cvmfs_id,
+                    *_diag_metric_cells(
+                        nt,
+                        in_index=True,
+                        has_lex=has_lex,
+                        has_sem=has_sem,
+                        has_hyb=has_hyb,
+                    ),
+                )
+            out.print(non_target_table)
+
+        if verbose:
+            verbose_entries = _collect_verbose_entries(res, top_k)
+            if verbose_entries:
+                v_table = Table(box=ROUNDED, title="Verbose Breakdown")
+                for col_name in _verbose_headers(
+                    has_lex=has_lex, has_sem=has_sem, has_hyb=has_hyb
+                ):
+                    justify: Literal["left", "right"] = (
+                        "right" if col_name in _VERBOSE_RIGHT_ALIGNED else "left"
+                    )
+                    v_table.add_column(col_name, justify=justify)
+                for role, cvmfs_id, detail in verbose_entries:
+                    v_table.add_row(
+                        *_fmt_verbose_row(
+                            role,
+                            cvmfs_id,
+                            detail,
+                            has_lex=has_lex,
+                            has_sem=has_sem,
+                            has_hyb=has_hyb,
+                        )
+                    )
+                out.print(v_table)
 
     summary_table = Table(box=ROUNDED, title=f"Suite Summary (K={top_k})")
     summary_table.add_column("Mode", no_wrap=True)
@@ -940,23 +1474,292 @@ def render_report(
     summary_table.add_column(f"Mean NDCG@{top_k}", justify="right")
     summary_table.add_column("Passing Queries", justify="right")
 
-    modes: tuple[Literal["lexical", "semantic", "hybrid"], ...] = (
-        "lexical",
-        "semantic",
-        "hybrid",
-    )
-    for mode_name in modes:
+    for mode_name in _SUMMARY_MODES:
         s = summarize_suite(results, mode_name)
         if s is None:
             continue
         summary_table.add_row(
-            mode_name,
+            _MODE_LABELS[mode_name],
             f"{s.mean_recall_at_k:.3f}",
             f"{s.mean_mrr:.3f}",
             f"{s.mean_ndcg_at_k:.3f}",
             f"{s.queries_passing}/{s.total_queries}",
         )
     out.print(summary_table)
+
+
+def _md_escape(text: str) -> str:
+    return " ".join(text.splitlines()).replace("|", "\\|")
+
+
+def _md_table(
+    headers: list[str], rows: list[list[str]], alignments: list[str] | None = None
+) -> str:
+    aligns = alignments if alignments is not None else ["left"] * len(headers)
+    sep_map = {"left": "---", "right": "---:", "center": ":---:"}
+    lines = [
+        "| " + " | ".join(_md_escape(h) for h in headers) + " |",
+        "| " + " | ".join(sep_map.get(a, "---") for a in aligns) + " |",
+    ]
+    for row in rows:
+        lines.append("| " + " | ".join(_md_escape(cell) for cell in row) + " |")
+    return "\n".join(lines)
+
+
+def render_markdown_report(
+    results: list[QueryBenchmarkResult],
+    top_k: int,
+    *,
+    params: RankParams | None = None,
+    verbose: bool = False,
+    db_path: Path | None = None,
+) -> str:
+    """Render benchmark results as GitHub-Flavored Markdown."""
+    lines: list[str] = ["# Search Benchmark Report"]
+    if db_path is not None:
+        lines.extend(["", f"Index: `{db_path}`"])
+
+    if verbose and params is not None:
+        param_rows = [
+            [
+                f"`{name}`",
+                f"`{val_str}` (override)" if is_override else f"`{val_str}`",
+                f"`{dflt_str}`",
+            ]
+            for name, val_str, dflt_str, is_override in _fmt_active_params(params)
+        ]
+        lines.extend(
+            [
+                "",
+                "## Active Parameters",
+                "",
+                _md_table(["Parameter", "Value", "Default"], param_rows),
+            ]
+        )
+
+    summary_rows: list[list[str]] = []
+    for mode_name in _SUMMARY_MODES:
+        s = summarize_suite(results, mode_name)
+        if s is None:
+            continue
+        summary_rows.append(
+            [
+                _MODE_LABELS[mode_name],
+                f"{s.mean_recall_at_k:.3f}",
+                f"{s.mean_mrr:.3f}",
+                f"{s.mean_ndcg_at_k:.3f}",
+                f"{s.queries_passing}/{s.total_queries}",
+            ]
+        )
+    lines.extend(
+        [
+            "",
+            f"## Suite Summary (K={top_k})",
+            "",
+            _md_table(
+                [
+                    "Mode",
+                    f"Mean Recall@{top_k}",
+                    "Mean MRR",
+                    f"Mean NDCG@{top_k}",
+                    "Passing Queries",
+                ],
+                summary_rows,
+                ["left", "right", "right", "right", "right"],
+            ),
+        ]
+    )
+
+    for res in results:
+        resolved_set = {d.cvmfs_id for d in res.target_diags if d.cvmfs_id is not None}
+        has_lex = res.lexical_metrics is not None
+        has_sem = res.semantic_metrics is not None
+        has_hyb = res.hybrid_metrics is not None
+
+        timing_parts: list[str] = []
+        if res.lexical_ms is not None:
+            timing_parts.append(f"lex {res.lexical_ms:.1f}ms")
+        if res.semantic_ms is not None:
+            timing_parts.append(f"sem {res.semantic_ms:.1f}ms")
+        if res.hybrid_ms is not None:
+            timing_parts.append(f"rrf {res.hybrid_ms:.1f}ms")
+        timing = f" ({' | '.join(timing_parts)})" if timing_parts else ""
+        lines.extend(["", f"## {res.query}{timing}"])
+        if has_lex:
+            lines.extend(
+                ["", f"- FTS5 clauses: `{', '.join(res.clauses) or '(none)'}`"]
+            )
+        if verbose and res.pool_stats is not None:
+            pool_text = _fmt_pool_line(
+                res.pool_stats, params.candidate_pool if params is not None else None
+            )
+            if pool_text:
+                lines.append(f"- Pools: {pool_text}")
+
+        top_headers = ["Rank"]
+        if has_lex:
+            top_headers.append("Lexical (score)")
+        if has_sem:
+            top_headers.append("Semantic (cos)")
+        if has_hyb:
+            top_headers.extend(["Hybrid RRF (no adopt)", "Hybrid RRF (+adopt)"])
+        top_rows: list[list[str]] = []
+        for i in range(top_k):
+            row = [f"#{i + 1}"]
+            if has_lex:
+                lex_i = res.top_lexical[i] if i < len(res.top_lexical) else None
+                row.append(
+                    _fmt_item(lex_i, resolved_set, styled=False, bold_target=True)
+                )
+            if has_sem:
+                sem_i = res.top_semantic[i] if i < len(res.top_semantic) else None
+                row.append(
+                    _fmt_item(sem_i, resolved_set, styled=False, bold_target=True)
+                )
+            if has_hyb:
+                base_i = res.top_base_rrf[i] if i < len(res.top_base_rrf) else None
+                row.append(
+                    _fmt_item(base_i, resolved_set, styled=False, bold_target=True)
+                )
+                hyb_i = res.top_hybrid[i] if i < len(res.top_hybrid) else None
+                row.append(
+                    _fmt_item(hyb_i, resolved_set, styled=False, bold_target=True)
+                )
+            top_rows.append(row)
+        lines.extend(
+            [
+                "",
+                f"### Top-{top_k} Comparison",
+                "",
+                _md_table(
+                    top_headers, top_rows, ["right"] + ["left"] * (len(top_headers) - 1)
+                ),
+            ]
+        )
+
+        metric_headers = _diag_metric_headers(
+            has_lex=has_lex, has_sem=has_sem, has_hyb=has_hyb
+        )
+        diag_headers = ["Tool", *metric_headers, "Diagnosis"]
+        diag_aligns = ["left"] + ["right"] * len(metric_headers) + ["left"]
+        diag_rows = [
+            [
+                _fmt_target_tool(d),
+                *_diag_metric_cells(
+                    d,
+                    in_index=d.in_index,
+                    has_lex=has_lex,
+                    has_sem=has_sem,
+                    has_hyb=has_hyb,
+                    styled=False,
+                ),
+                d.failure_reason,
+            ]
+            for d in res.target_diags
+        ]
+        lines.extend(
+            [
+                "",
+                "### Target Tool Diagnostics",
+                "",
+                _md_table(diag_headers, diag_rows, diag_aligns),
+            ]
+        )
+
+        if res.top_non_target_diags:
+            nt_headers = ["Tool", *metric_headers]
+            nt_aligns = ["left"] + ["right"] * len(metric_headers)
+            nt_rows = [
+                [
+                    nt.cvmfs_id,
+                    *_diag_metric_cells(
+                        nt,
+                        in_index=True,
+                        has_lex=has_lex,
+                        has_sem=has_sem,
+                        has_hyb=has_hyb,
+                        styled=False,
+                    ),
+                ]
+                for nt in res.top_non_target_diags
+            ]
+            lines.extend(
+                [
+                    "",
+                    f"### Top-{top_k} Non-Target Diagnostics",
+                    "",
+                    _md_table(nt_headers, nt_rows, nt_aligns),
+                ]
+            )
+
+        if verbose:
+            verbose_entries = _collect_verbose_entries(res, top_k)
+            if verbose_entries:
+                v_headers = _verbose_headers(
+                    has_lex=has_lex, has_sem=has_sem, has_hyb=has_hyb
+                )
+                v_aligns = [
+                    "right" if h in _VERBOSE_RIGHT_ALIGNED else "left"
+                    for h in v_headers
+                ]
+                v_rows = [
+                    _fmt_verbose_row(
+                        role,
+                        cvmfs_id,
+                        detail,
+                        has_lex=has_lex,
+                        has_sem=has_sem,
+                        has_hyb=has_hyb,
+                    )
+                    for role, cvmfs_id, detail in verbose_entries
+                ]
+                lines.extend(
+                    [
+                        "",
+                        "### Verbose Breakdown",
+                        "",
+                        _md_table(v_headers, v_rows, v_aligns),
+                    ]
+                )
+
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def render_sweep_markdown(rows: list[SweepRow], top_k: int, *, limit: int = 10) -> str:
+    """Render top parameter sweep configurations as GitHub-Flavored Markdown."""
+    shown = rows[:limit]
+    headers = [
+        "#",
+        "rrf_k",
+        "beta",
+        "w_lex",
+        "w_sem",
+        "pool",
+        "Pass",
+        f"Recall@{top_k}",
+        "MRR",
+        f"NDCG@{top_k}",
+    ]
+    md_rows = [
+        [
+            str(idx),
+            str(row.rrf_k),
+            f"{row.citation_beta:.2f}",
+            f"{row.lex_weight:.1f}",
+            f"{row.sem_weight:.1f}",
+            str(row.candidate_pool),
+            f"{row.summary.queries_passing}/{row.summary.total_queries}",
+            f"{row.summary.mean_recall_at_k:.3f}",
+            f"{row.summary.mean_mrr:.3f}",
+            f"{row.summary.mean_ndcg_at_k:.3f}",
+        ]
+        for idx, row in enumerate(shown, start=1)
+    ]
+    return (
+        f"# Top {len(shown)} Sweep Configurations\n\n"
+        + _md_table(headers, md_rows, ["right"] * len(headers))
+        + "\n"
+    )
 
 
 def render_sweep(
@@ -1005,11 +1808,12 @@ def build_json_payload(
     top_k: int,
     results: list[QueryBenchmarkResult],
 ) -> dict[str, Any]:
-    """Build a JSON-serialisable dictionary for ``--json`` / ``--out``."""
+    """Build a JSON-serialisable dictionary for ``--format json`` / ``--out``."""
     summary: dict[str, Any] = {}
-    modes: tuple[Literal["lexical", "semantic", "hybrid"], ...] = (
+    modes: tuple[Literal["lexical", "semantic", "base_rrf", "hybrid"], ...] = (
         "lexical",
         "semantic",
+        "base_rrf",
         "hybrid",
     )
     for mode_name in modes:
@@ -1038,76 +1842,182 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         description="Developer search rank benchmark (Lexical vs Semantic vs Hybrid RRF)."
     )
-    parser.add_argument("--db", type=Path, default=DEFAULT_DB_PATH)
-    parser.add_argument("--spec", type=Path, default=None)
-    parser.add_argument("--query", type=str, default=None)
-    parser.add_argument("--targets", type=str, default=None)
-    parser.add_argument("--top-k", type=int, default=5)
-    parser.add_argument("--no-semantic", action="store_true")
-    parser.add_argument(
-        "--no-lexical", "--semantic-only", action="store_true", dest="no_lexical"
+
+    input_group = parser.add_argument_group("input and mode")
+    input_group.add_argument(
+        "--db",
+        type=Path,
+        default=DEFAULT_DB_PATH,
+        metavar="PATH",
+        help="Path to search_index.db (default: %(default)s)",
     )
-    parser.add_argument(
-        "--use-query-embed",
-        action=argparse.BooleanOptionalAction,
-        default=_DEFAULT_HYBRID.use_query_embed,
-        help="Use BGE query_embed() instruction prefix (default: enabled)",
+    input_group.add_argument(
+        "--spec",
+        type=Path,
+        default=None,
+        metavar="PATH",
+        help="YAML/JSON query spec file (default: built-in 10-query suite)",
     )
-    parser.add_argument(
+    input_group.add_argument(
+        "-q",
+        "--query",
+        type=str,
+        default=None,
+        metavar="TEXT",
+        help="Evaluate a single query (requires --targets)",
+    )
+    input_group.add_argument(
+        "-t",
+        "--targets",
+        type=str,
+        default=None,
+        metavar="IDS",
+        help="Comma-separated expected tool IDs for --query",
+    )
+    input_group.add_argument(
+        "-k",
+        "--top-k",
+        type=int,
+        default=5,
+        metavar="N",
+        help="Cutoff K for tables, metrics, and diagnosis (default: %(default)s)",
+    )
+    input_group.add_argument(
+        "--mode",
+        choices=("hybrid", "lexical", "semantic"),
+        default="hybrid",
+        help="Ranking mode to evaluate (default: %(default)s)",
+    )
+    input_group.add_argument(
+        "--sweep",
+        action="store_true",
+        help="Sweep hybrid RRF parameters instead of printing a report",
+    )
+
+    output_group = parser.add_argument_group("output")
+    output_group.add_argument(
+        "-v",
+        "--verbose",
+        action="store_true",
+        help="Include active parameters, pool boundaries, and FTS5/RRF/boost breakdowns",
+    )
+    output_group.add_argument(
+        "-f",
+        "--format",
+        choices=("terminal", "markdown", "json"),
+        default="terminal",
+        dest="output_format",
+        help="Stdout report format (default: %(default)s)",
+    )
+    output_group.add_argument(
+        "-o",
+        "--out",
+        type=Path,
+        default=None,
+        metavar="PATH",
+        help="Write report to PATH (Markdown for .md/.markdown, JSON otherwise)",
+    )
+
+    lex_group = parser.add_argument_group("lexical parameters")
+    lex_group.add_argument(
         "--bm25-weights",
         type=str,
         default=",".join(str(w) for w in _DEFAULT_LEXICAL.bm25_weights),
+        metavar="W1..W5",
+        help="Column weights: name,cvmfs_id,edam_op,edam_topic,desc (default: %(default)s)",
     )
-    parser.add_argument(
-        "--coverage-exp", type=float, default=_DEFAULT_LEXICAL.coverage_exp
+    lex_group.add_argument(
+        "--coverage-exp",
+        type=float,
+        default=_DEFAULT_LEXICAL.coverage_exp,
+        metavar="X",
+        help="Exponent on matched query clause fraction (default: %(default)s)",
     )
-    parser.add_argument(
+    lex_group.add_argument(
         "--lex-citation-weight",
         type=float,
         default=_DEFAULT_LEXICAL.citation_weight,
+        metavar="X",
+        help="Citation boost weight in lexical mode (default: %(default)s)",
     )
-    parser.add_argument(
+    lex_group.add_argument(
         "--lex-version-weight",
         type=float,
         default=_DEFAULT_LEXICAL.version_weight,
+        metavar="X",
+        help="Version count boost weight in lexical mode (default: %(default)s)",
     )
-    parser.add_argument("--rrf-k", type=int, default=_DEFAULT_HYBRID.rrf_k)
-    parser.add_argument(
-        "--citation-beta", type=float, default=_DEFAULT_HYBRID.citation_beta
+
+    hyb_group = parser.add_argument_group("hybrid and semantic parameters")
+    hyb_group.add_argument(
+        "--rrf-k",
+        type=int,
+        default=_DEFAULT_HYBRID.rrf_k,
+        metavar="N",
+        help="RRF rank smoothing constant (default: %(default)s)",
     )
-    parser.add_argument(
-        "--version-gamma", type=float, default=_DEFAULT_HYBRID.version_gamma
+    hyb_group.add_argument(
+        "--lex-weight",
+        type=float,
+        default=_DEFAULT_HYBRID.lexical_weight,
+        metavar="X",
+        help="Weight of lexical rank in RRF (default: %(default)s)",
     )
-    parser.add_argument(
-        "--lex-weight", type=float, default=_DEFAULT_HYBRID.lexical_weight
+    hyb_group.add_argument(
+        "--sem-weight",
+        type=float,
+        default=_DEFAULT_HYBRID.semantic_weight,
+        metavar="X",
+        help="Weight of semantic rank in RRF (default: %(default)s)",
     )
-    parser.add_argument(
-        "--sem-weight", type=float, default=_DEFAULT_HYBRID.semantic_weight
+    hyb_group.add_argument(
+        "--citation-beta",
+        type=float,
+        default=_DEFAULT_HYBRID.citation_beta,
+        metavar="X",
+        help="Citation boost multiplier in hybrid mode (default: %(default)s)",
     )
-    parser.add_argument(
-        "--candidate-pool", type=int, default=_DEFAULT_HYBRID.candidate_pool
+    hyb_group.add_argument(
+        "--version-gamma",
+        type=float,
+        default=_DEFAULT_HYBRID.version_gamma,
+        metavar="X",
+        help="Version count boost multiplier in hybrid mode (default: %(default)s)",
     )
-    parser.add_argument(
-        "--min-similarity", type=float, default=_DEFAULT_HYBRID.min_similarity
+    hyb_group.add_argument(
+        "--candidate-pool",
+        type=int,
+        default=_DEFAULT_HYBRID.candidate_pool,
+        metavar="N",
+        help="Candidates kept per mode before fusion (default: %(default)s)",
     )
-    parser.add_argument(
+    hyb_group.add_argument(
+        "--min-similarity",
+        type=float,
+        default=_DEFAULT_HYBRID.min_similarity,
+        metavar="X",
+        help="Minimum cosine similarity when lexical matches exist (default: %(default)s)",
+    )
+    hyb_group.add_argument(
         "--semantic-only-min-similarity",
         type=float,
         default=_DEFAULT_HYBRID.semantic_only_min_similarity,
+        metavar="X",
+        help="Minimum cosine similarity when lexical finds nothing (default: %(default)s)",
     )
-    parser.add_argument("--sweep", action="store_true")
-    parser.add_argument("--json", action="store_true", dest="as_json")
-    parser.add_argument("--out", type=Path, default=None)
     args = parser.parse_args(argv)
 
     if args.top_k < 1:
         parser.error("--top-k must be >= 1")
     if args.candidate_pool < 1:
         parser.error("--candidate-pool must be >= 1")
-    if args.no_lexical and args.no_semantic:
-        parser.error("Cannot combine --no-lexical with --no-semantic")
-    if args.no_lexical and args.sweep:
-        parser.error("--sweep requires both lexical and semantic modes")
+    if args.sweep and args.mode != "hybrid":
+        parser.error("--sweep requires --mode hybrid")
+
+    include_lexical = args.mode != "semantic"
+    include_semantic = args.mode != "lexical"
+    stdout_format = args.output_format
+    out_is_md = args.out is not None and args.out.suffix.lower() in {".md", ".markdown"}
 
     try:
         bm25_weights = _parse_bm25_weights(args.bm25_weights)
@@ -1139,19 +2049,18 @@ def main(argv: list[str] | None = None) -> None:
         candidate_pool=args.candidate_pool,
         min_similarity=args.min_similarity,
         semantic_only_min_similarity=args.semantic_only_min_similarity,
-        use_query_embed=args.use_query_embed,
     )
 
     try:
-        corpus = LoadedCorpus(args.db, load_vectors=not args.no_semantic)
+        corpus = LoadedCorpus(args.db, load_vectors=include_semantic)
     except (FileNotFoundError, sqlite3.Error) as exc:
         print(f"Error opening search index {args.db}: {exc}", file=sys.stderr)
         sys.exit(1)
 
     try:
-        if args.no_lexical and not corpus.has_semantic:
+        if args.mode == "semantic" and not corpus.has_semantic:
             print(
-                "Error: --no-lexical / --semantic-only requires semantic embeddings "
+                "Error: --mode semantic requires semantic embeddings "
                 "(shelley[embeddings] + precomputed vectors in search_index.db).",
                 file=sys.stderr,
             )
@@ -1159,15 +2068,28 @@ def main(argv: list[str] | None = None) -> None:
 
         if args.sweep:
             sweep_rows = run_sweep(corpus, cases, params, top_k=args.top_k)
-            if args.as_json:
+            if stdout_format == "json":
                 print(json.dumps([asdict(r) for r in sweep_rows[:20]], indent=2))
+            elif stdout_format == "markdown":
+                print(
+                    render_sweep_markdown(sweep_rows, top_k=args.top_k, limit=20),
+                    end="",
+                )
             else:
                 render_sweep(sweep_rows, top_k=args.top_k)
             if args.out is not None:
-                args.out.write_text(
-                    json.dumps([asdict(r) for r in sweep_rows], indent=2),
-                    encoding="utf-8",
-                )
+                if out_is_md:
+                    args.out.write_text(
+                        render_sweep_markdown(
+                            sweep_rows, top_k=args.top_k, limit=len(sweep_rows)
+                        ),
+                        encoding="utf-8",
+                    )
+                else:
+                    args.out.write_text(
+                        json.dumps([asdict(r) for r in sweep_rows], indent=2),
+                        encoding="utf-8",
+                    )
             return
 
         results = [
@@ -1176,18 +2098,45 @@ def main(argv: list[str] | None = None) -> None:
                 case,
                 params,
                 top_k=args.top_k,
-                include_lexical=not args.no_lexical,
-                include_semantic=not args.no_semantic,
+                include_lexical=include_lexical,
+                include_semantic=include_semantic,
+                verbose=args.verbose,
             )
             for case in cases
         ]
-        payload = build_json_payload(corpus, params, args.top_k, results)
+        need_json = stdout_format == "json" or (args.out is not None and not out_is_md)
+        need_md = stdout_format == "markdown" or out_is_md
+        payload = (
+            build_json_payload(corpus, params, args.top_k, results)
+            if need_json
+            else None
+        )
+        markdown_text = (
+            render_markdown_report(
+                results,
+                top_k=args.top_k,
+                params=params,
+                verbose=args.verbose,
+                db_path=corpus.db_path,
+            )
+            if need_md
+            else None
+        )
         if args.out is not None:
-            args.out.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-        if args.as_json:
+            if out_is_md:
+                assert markdown_text is not None
+                args.out.write_text(markdown_text, encoding="utf-8")
+            else:
+                args.out.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        if stdout_format == "json":
             print(json.dumps(payload, indent=2))
+        elif stdout_format == "markdown":
+            assert markdown_text is not None
+            print(markdown_text, end="")
         else:
-            render_report(results, top_k=args.top_k)
+            render_report(
+                results, top_k=args.top_k, params=params, verbose=args.verbose
+            )
     finally:
         corpus.close()
 

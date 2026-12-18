@@ -18,14 +18,14 @@ uv run python -m shelley.scripts.benchmark_search [options]
 |---|---|---|---|
 | `--db` | path | `shelley/data/search_index.db` | Search index to read |
 | `--spec` | path | built-in 10-query suite | [Spec file](#spec-file-fields) of queries. Ignored when `--query` is given |
-| `--query` | string | — | Run one query. Requires `--targets` |
-| `--targets` | comma-separated list | — | Expected tools for `--query` |
-| `--top-k` | int, ≥ 1 | `5` | Cutoff `K` for the tables, metrics and diagnosis |
-| `--no-semantic` | flag | off | Lexical search only |
-| `--semantic-only`, `--no-lexical` | flag | off | Semantic search only. Cannot be combined with `--no-semantic` or `--sweep` |
-| `--sweep` | flag | off | Evaluate the [sweep grid](#sweep-grid) instead of printing a report. Requires embeddings |
-| `--json` | flag | off | Print JSON instead of tables. With `--sweep`, prints the best 20 combinations |
-| `--out` | path | — | Also write the JSON to a file. With `--sweep`, writes every combination |
+| `-q`, `--query` | string | — | Run one query. Requires `--targets` |
+| `-t`, `--targets` | comma-separated list | — | Expected tools for `--query` |
+| `-k`, `--top-k` | int, ≥ 1 | `5` | Cutoff `K` for the tables, metrics and diagnosis |
+| `--mode` | `hybrid`, `lexical`, `semantic` | `hybrid` | Ranking mode to evaluate |
+| `--sweep` | flag | off | Evaluate the [sweep grid](#sweep-grid) instead of printing a report. Requires `--mode hybrid` |
+| `-v`, `--verbose` | flag | off | Show active parameters, pool boundaries and FTS5/RRF/boost breakdowns |
+| `-f`, `--format` | `terminal`, `markdown`, `json` | `terminal` | Stdout report format. With `--sweep` and `json`, prints the best 20 combinations |
+| `-o`, `--out` | path | — | Write the report to a file (Markdown for `.md`/`.markdown`, JSON otherwise). With `--sweep`, writes every combination |
 
 Without `shelley[embeddings]`, the benchmark runs lexical search only.
 
@@ -52,7 +52,6 @@ benchmark run.
 | `--sem-weight` | `HybridConfig.semantic_weight` | float | `1.0` | Weight of the semantic rank in fusion |
 | `--citation-beta` | `HybridConfig.citation_beta` | float | `0.30` | Citation boost, hybrid mode |
 | `--version-gamma` | `HybridConfig.version_gamma` | float | `0.35` | Version count boost, hybrid mode |
-| `--use-query-embed`, `--no-use-query-embed` | `HybridConfig.use_query_embed` | flag | on | Embed queries with fastembed's `query_embed()` or `embed()`. Both give the same vector for the current model (fastembed 0.9.1) |
 
 ---
 
@@ -74,28 +73,58 @@ JSON, all others as YAML.
 
 ### Top-K comparison
 
-One column per search mode, each showing the tool and its score. The line above it,
-`FTS5 clauses`, lists the query after stopword removal and synonym expansion. Targets are
-green.
+One column per search mode, each showing the tool and its score. Hybrid runs show both
+`Hybrid RRF (no adopt)` (without the adoption boost) and `Hybrid RRF (+adopt)` (with
+the citation and version boost applied). The line above it, `FTS5 clauses`, lists the
+query after stopword removal and synonym expansion. Targets are green in terminal output
+and bold in Markdown.
 
 ### Target tool diagnostics
 
 | Column | Contents |
 |---|---|
-| `Target` | The target as written in the spec |
-| `Resolved` | Its `cvmfs_id` in the index, or `—` if absent |
+| `Tool` | The target as written in the spec, with its resolved `cvmfs_id` in parentheses when different |
 | `Cites`, `Vers` | `citation_count` and `version_count` |
 | `Lex`, `LexSc` | Rank and score in lexical mode, popularity boost included. Hybrid mode fuses the ranking without the boost, so the rank it uses can differ |
 | `Sem`, `Cos` | Semantic rank among all tools, and cosine similarity |
-| `RRF`, `RRFSc` | Final hybrid rank and score |
+| `Adopt` | Adoption boost multiplier (`×`) and rank shift from base RRF (`▲` up, `▼` down, `=` unchanged) |
+| `RRF`, `RRFSc` | Final boosted hybrid rank and score |
 | `Diagnosis` | A [diagnosis code](#diagnosis-codes) |
 
 After a rank, `√` means the tool is inside the candidate pool and `×` that it is outside.
 For `Sem`, the tool must also reach the similarity floor.
 
+### Top-K non-target diagnostics
+
+Lists the tools from the resulting top `K` that are not already in the target list,
+using the same columns as [Target tool diagnostics](#target-tool-diagnostics) (without
+`Diagnosis`). Omitted when every top `K` result is already a target or when there are no
+results.
+
+### Verbose breakdown
+
+Enabled with `-v` / `--verbose`. Adds an `Active Parameters` table at the start of the
+report (marking non-default values), a `Pools` line per query (lexical and semantic
+candidate-pool counts, similarity floor and lowest similarity inside the semantic pool)
+and a `Verbose Breakdown` table for each target and top non-target.
+
+| Column | Contents |
+|---|---|
+| `Role` | `target` (in top `K`), `target (MISS)` (outside top `K`) or `top-K` (non-target in the resulting top `K`) |
+| `Tool` | Tool `cvmfs_id` |
+| `Coverage` | Fraction of query FTS5 clauses matched (`m/M`) |
+| `Missed` | Query FTS5 clauses absent from the tool's indexed fields, or `—` |
+| `Matched Fields` | Indexed FTS5 fields that matched at least one clause (`name`, `id`, `edam_op`, `edam_topic`, `desc`), or `—` |
+| `Lexical Only Rank` | Unboosted lexical rank (`apply_popularity=False`) fed into hybrid RRF, with `√` / `×` for the lexical pool |
+| `SemGate` | Semantic pool gate outcome: `OK`, `OUTSIDE_POOL` (rank beyond `--candidate-pool`) or `BELOW_FLOOR` (cosine below floor) |
+| `RRF (lex+sem)` | Lexical and semantic additive terms of the unboosted RRF score (`w_lex/(k + r_lex) + w_sem/(k + r_sem)`) |
+| `Adopt (1+c+v)` | Adoption multiplier split into `1`, citation term (`c`) and version term (`v`) |
+
 ### Suite summary
 
-Each metric is averaged over all queries, for each search mode.
+Each metric is averaged over all queries, for each search mode. Hybrid runs also include
+`hybrid (no boost)` alongside `lexical`, `semantic` and `hybrid (+adopt)` (written as
+`base_rrf` and `hybrid` in JSON output (`--format json` or `--out`)).
 
 | Metric | Definition |
 |---|---|
@@ -121,7 +150,7 @@ score.
 | `BOTH_OUTSIDE_POOL` | In neither pool |
 | `OUTRANKED_IN_RRF` | In both pools, but below the top `K` |
 
-With `--no-semantic` or `--semantic-only`, the code is based on that mode's ranking and
+With `--mode lexical` or `--mode semantic`, the code is based on that mode's ranking and
 pool alone.
 
 ---
@@ -151,11 +180,12 @@ Results are sorted by passing queries, then recall, MRR and NDCG.
 |---|---|
 | `db_path`, `index_meta` | The index used, and its build details |
 | `params`, `top_k` | The parameters of this run |
-| `queries` | One entry per query: clauses, top `K` per mode, target diagnostics, metrics and timings |
+| `queries` | One entry per query: clauses, top `K` per mode, target diagnostics, top-`K` non-target diagnostics, metrics and timings |
 | `summary` | Suite summary per mode |
 
-With `--sweep`, the output is instead a list of parameter combinations, each with its
-`summary`.
+With `--verbose`, each entry in `queries` also includes `pool_stats`, and each entry in
+`target_diags` and `top_non_target_diags` includes `verbose`. With `--sweep`, the output
+is instead a list of parameter combinations, each with its `summary`.
 
 ---
 
